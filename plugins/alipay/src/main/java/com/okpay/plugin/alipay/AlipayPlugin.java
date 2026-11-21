@@ -1,6 +1,7 @@
 package com.okpay.plugin.alipay;
 
 import com.okpay.plugin.AbstractPaymentChannel;
+import com.okpay.plugin.PaymentChannel;
 import com.okpay.plugin.enums.BizType;
 import com.okpay.plugin.alipay.handler.*;
 import org.pf4j.Extension;
@@ -22,6 +23,7 @@ public class AlipayPlugin extends AbstractPaymentChannel {
     public AlipayPlugin() {
         super(AlipayPluginDeclaration.declaration());
         onCreate("alipay", createHandler::alipay);
+        onPage(PaymentChannel.MINI_PAY_FUNC, createHandler::miniPay);
         onNotify("notify", notifyHandler::payNotify);
         onNotify("refundnotify", notifyHandler::refundNotify);
         onSubmit(BizType.T_REF, submitHandler::handle);

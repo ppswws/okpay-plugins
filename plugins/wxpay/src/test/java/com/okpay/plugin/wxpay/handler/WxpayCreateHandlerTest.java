@@ -419,6 +419,7 @@ class WxpayCreateHandlerTest {
     @DisplayName("微信内 + JSAPI(2) + 小程序绑定（无公众号）→ 小程序 scheme 页（wxpay_h5）")
     void wechatJsapiWithMiniRendersScheme() throws Exception {
         var ctx = ctx(UA_WECHAT, null, false, null, cfgRaw("2", false, false, true));
+        var schemeBody = new java.util.concurrent.atomic.AtomicReference<String>();
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
             letRealUaChecks(mocked);
@@ -431,6 +432,7 @@ class WxpayCreateHandlerTest {
                                     .getBytes(StandardCharsets.UTF_8), "req", 10, 1);
                 }
                 if (url.contains("generatescheme")) {
+                    schemeBody.set(inv.getArgument(2).toString());
                     return new HttpHelper.HttpResponse(200, Map.of(),
                             "{\"errcode\":0,\"errmsg\":\"ok\",\"openlink\":\"weixin://dl/business/?t=ABC123\"}"
                                     .getBytes(StandardCharsets.UTF_8), "req", 10, 1);
@@ -442,6 +444,15 @@ class WxpayCreateHandlerTest {
             assertThat(pageOf(resp).page()).isEqualTo("wxpay_h5");
             assertThat(pageOf(resp).url()).isEqualTo("weixin://dl/business/?t=ABC123");
         }
+
+        // 入口只传单号 + 站点域；金额/商品名由小程序 GET 后端获取
+        var jump = HttpHelper.MAPPER.readTree(schemeBody.get()).path("jump_wxa");
+        assertThat(jump.path("path").asString()).isEqualTo("page/pay");
+        assertThat(jump.path("query").asString())
+                .contains("tradeNo=T1")
+                .contains("siteDomain=https%3A%2F%2Fpay.example.com")
+                .doesNotContain("real=")
+                .doesNotContain("url=");
     }
 
     // =========================================================================
@@ -761,6 +772,109 @@ class WxpayCreateHandlerTest {
                     .isEqualTo("wxpay_jspay");
         }
         verify(cb).recordOAuthIdentity(any());
+    }
+
+    // =========================================================================
+    // 小程序原生支付入口（minipay）
+    // =========================================================================
+
+    @Test
+    @DisplayName("小程序 minipay：auth_code → 兑换 openid → JSAPI 下单 → payParams（appid/openid 同源）")
+    void miniPayReturnsPayParams() throws Exception {
+        var ctx = ctx(null, "auth_code=MINICODE1", false, null, cfgRaw("2", true, false, true));
+        ctx.setFuncName(PaymentChannel.MINI_PAY_FUNC);
+        var cb = ctx.getCallback();
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            stubPlatformCertDownload(mocked);
+            mocked.when(() -> HttpHelper.get(any(), any())).thenAnswer(inv -> {
+                var url = inv.getArgument(1).toString();
+                if (url.contains("jscode2session")) {
+                    return new HttpHelper.HttpResponse(200, Map.of(),
+                            "{\"openid\":\"wxOPENID_MINI1\"}".getBytes(StandardCharsets.UTF_8),
+                            "req", 10, 1);
+                }
+                throw new IllegalStateException("unexpected GET " + url);
+            });
+            var bodyCaptor = ArgumentCaptor.forClass(String.class);
+            mocked.when(() -> HttpHelper.post(any(), any(), bodyCaptor.capture(), any(), any()))
+                    .thenAnswer(inv -> signedOk("{\"prepay_id\":\"wxPREPAY1234567890\"}"));
+
+            var outcome = new WxpayPlugin().handle(ctx);
+
+            assertThat(outcome).isInstanceOf(PageOutcome.Json.class);
+            var data = (Map<?, ?>) ((PageOutcome.Json) outcome).data();
+            assertThat(data.get("platform")).isEqualTo("wechat");
+            assertThat(data.get("orderNo")).isEqualTo("T1");
+            @SuppressWarnings("unchecked")
+            var params = (Map<String, Object>) data.get("payParams");
+            assertThat(params)
+                    .containsKeys("appId", "timeStamp", "nonceStr", "package", "signType", "paySign");
+            assertThat(params.get("appId")).isEqualTo("wxMINIAPP1");
+            assertThat(String.valueOf(params.get("package"))).startsWith("prepay_id=");
+
+            var body = HttpHelper.MAPPER.readTree(bodyCaptor.getValue());
+            assertThat(body.path("appid").asString()).isEqualTo("wxMINIAPP1");
+            assertThat(body.path("payer").path("openid").asString()).isEqualTo("wxOPENID_MINI1");
+        }
+        verify(cb).recordOAuthIdentity(any());
+    }
+
+    @Test
+    @DisplayName("小程序 minipay：缺少 auth_code → 预期失败，不调渠道")
+    void miniPayWithoutAuthCodeFails() throws Exception {
+        var ctx = ctx(null, null, false, null, cfgRaw("2", true, false, true));
+        ctx.setFuncName(PaymentChannel.MINI_PAY_FUNC);
+
+        assertThatThrownBy(() -> new WxpayPlugin().handle(ctx))
+                .isInstanceOf(com.okpay.plugin.sdk.ExpectedFailureException.class)
+                .hasMessageContaining("缺少auth_code");
+        verify(ctx.getCallback(), never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("小程序 minipay：未开启 JSAPI(2) → 预期失败，不调渠道")
+    void miniPayRequiresJsapiMode() throws Exception {
+        var ctx = ctx(null, "auth_code=MINICODE1", false, null, cfgRaw("1", true, false, true));
+        ctx.setFuncName(PaymentChannel.MINI_PAY_FUNC);
+
+        assertThatThrownBy(() -> new WxpayPlugin().handle(ctx))
+                .isInstanceOf(com.okpay.plugin.sdk.ExpectedFailureException.class)
+                .hasMessageContaining("未开启微信小程序支付方式");
+        verify(ctx.getCallback(), never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("小程序 minipay：缓存页不是 JSAPI 调起参数 → 明确失败，不把二维码/H5 页当小程序结果")
+    void miniPayRejectsCachedNonJsapiPage() throws Exception {
+        var ctx = ctx(null, "auth_code=MINICODE1", false, null, cfgRaw("2", true, false, true));
+        ctx.setFuncName(PaymentChannel.MINI_PAY_FUNC);
+        var cb = ctx.getCallback();
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder()
+                .extData(Map.of("kind", "page", "page", "wxpay_qrcode",
+                        "url", "https://qr.example.com/wx")).build());
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            mocked.when(() -> HttpHelper.get(any(), any())).thenAnswer(inv -> {
+                var url = inv.getArgument(1).toString();
+                if (url.contains("jscode2session")) {
+                    return new HttpHelper.HttpResponse(200, Map.of(),
+                            "{\"openid\":\"wxOPENID_MINI1\"}".getBytes(StandardCharsets.UTF_8),
+                            "req", 10, 1);
+                }
+                throw new IllegalStateException("unexpected GET " + url);
+            });
+
+            var outcome = new WxpayPlugin().handle(ctx);
+
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
+            assertThat(((PageOutcome.Failed) outcome).failure().message())
+                    .contains("不支持小程序");
+            mocked.verify(() -> HttpHelper.post(any(), any(), any(), any(), any()), never());
+        }
     }
 
     // =========================================================================

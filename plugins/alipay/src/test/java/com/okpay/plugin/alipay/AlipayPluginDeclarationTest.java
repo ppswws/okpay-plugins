@@ -21,13 +21,14 @@ class AlipayPluginDeclarationTest {
     }
 
     @Test
-    @DisplayName("能力由注册表派生：支付宝下单、收银台、两个通知、退款/打款提交、四类查询")
+    @DisplayName("能力由注册表派生：支付宝下单、收银台/小程序入口、两个通知、退款/打款提交、四类查询")
     void capabilitiesDerivedFromHandlers() {
         var d = new AlipayPlugin().descriptor();
 
         assertThat(d.getDeclaration().getPayinMethods()).containsExactly("alipay");
         assertThat(d.getCapabilities().getCreateMethods()).containsExactly("alipay");
-        assertThat(d.getCapabilities().getPageFuncs()).containsExactly(PaymentChannel.CASHIER_FUNC);
+        assertThat(d.getCapabilities().getPageFuncs())
+                .containsExactly(PaymentChannel.CASHIER_FUNC, PaymentChannel.MINI_PAY_FUNC);
         assertThat(d.getCapabilities().getNotifyFuncs()).containsExactlyInAnyOrder("notify", "refundnotify");
         assertThat(d.getCapabilities().getSubmitBizTypes())
                 .containsExactlyInAnyOrder(BizType.T_REF, BizType.T_XFER);

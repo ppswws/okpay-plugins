@@ -1337,4 +1337,103 @@ class AlipayCreateHandlerTest {
         assertThat(page.url()).isEqualTo("https://pay.example.com/pay/cashier/T1");
         verify(cb, never()).lockOrderExt(any());
     }
+
+    // =========================================================================
+    // 小程序原生支付入口（minipay）
+    // =========================================================================
+
+    @Test
+    @DisplayName("小程序 minipay：auth_code → 全局小程序兑换 + trade.create → 原生调起参数")
+    void miniPayReturnsAlipayTradeNo() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+        var ctx = ctx(100L, "6", null, "auth_code=AC1", true, null, cb);
+        ctx.setFuncName(PaymentChannel.MINI_PAY_FUNC);
+        var reqBody = new AtomicReference<String>();
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv -> {
+                var body = inv.getArgument(2).toString();
+                if (body.contains("alipay.system.oauth.token")) {
+                    return new HttpHelper.HttpResponse(200, Map.of(),
+                            signedResponse("alipay_system_oauth_token_response",
+                                    "{\"code\":\"10000\",\"msg\":\"Success\",\"user_id\":\"2088123456789012\","
+                                            + "\"open_id\":\"OU_MINI_1\",\"access_token\":\"tok\"}"),
+                            "req", 10, 1);
+                }
+                reqBody.set(body);
+                return new HttpHelper.HttpResponse(200, Map.of(),
+                        signedResponse("alipay_trade_create_response",
+                                "{\"code\":\"10000\",\"msg\":\"Success\",\"trade_no\":\"ALI_NO\"}"),
+                        "req", 10, 1);
+            });
+
+            var outcome = new AlipayPlugin().handle(ctx);
+
+            assertThat(outcome).isInstanceOf(PageOutcome.Json.class);
+            var data = (Map<?, ?>) ((PageOutcome.Json) outcome).data();
+            assertThat(data.get("platform")).isEqualTo("alipay");
+            assertThat(data.get("orderNo")).isEqualTo("T1");
+            assertThat(data.get("tradeNo")).isEqualTo("ALI_NO");
+            assertThat(data.get("money")).isEqualTo(100L);
+        }
+
+        var biz = parseBizContent(reqBody.get());
+        assertThat(biz).containsEntry("product_code", "JSAPI_PAY")
+                .containsEntry("op_app_id", "MINI_APP")
+                .containsEntry("buyer_id", "2088123456789012");
+        verify(cb).recordOAuthIdentity(any());
+    }
+
+    @Test
+    @DisplayName("小程序 minipay：未开启 JSAPI(6) → 预期失败，不调渠道")
+    void miniPayRequiresJsapiMode() throws Exception {
+        var cb = mock(HostCallback.class);
+        var ctx = ctx(100L, "4", null, "auth_code=AC1", true, null, cb);
+        ctx.setFuncName(PaymentChannel.MINI_PAY_FUNC);
+
+        assertThatThrownBy(() -> new AlipayPlugin().handle(ctx))
+                .isInstanceOf(ExpectedFailureException.class)
+                .hasMessageContaining("未开启支付宝小程序支付方式");
+        verify(cb, never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("小程序 minipay：缺少 auth_code → 预期失败，不调渠道")
+    void miniPayWithoutAuthCodeFails() throws Exception {
+        var cb = mock(HostCallback.class);
+        var ctx = ctx(100L, "6", null, null, true, null, cb);
+        ctx.setFuncName(PaymentChannel.MINI_PAY_FUNC);
+
+        assertThatThrownBy(() -> new AlipayPlugin().handle(ctx))
+                .isInstanceOf(ExpectedFailureException.class)
+                .hasMessageContaining("缺少auth_code");
+        verify(cb, never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("小程序 minipay：缓存页不是小程序载荷 → 明确失败，不返回二维码页")
+    void miniPayRejectsCachedNonMiniPage() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder()
+                .extData(Map.of("kind", "page", "page", "alipay_qrcode",
+                        "url", "https://qr.alipay.com/x")).build());
+        var ctx = ctx(100L, "6", null, "auth_code=AC1", true, null, cb);
+        ctx.setFuncName(PaymentChannel.MINI_PAY_FUNC);
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv ->
+                    new HttpHelper.HttpResponse(200, Map.of(),
+                            signedResponse("alipay_system_oauth_token_response",
+                                    "{\"code\":\"10000\",\"msg\":\"Success\",\"user_id\":\"2088123456789012\","
+                                            + "\"access_token\":\"tok\"}"),
+                            "req", 10, 1));
+
+            var outcome = new AlipayPlugin().handle(ctx);
+
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
+            assertThat(((PageOutcome.Failed) outcome).failure().message())
+                    .contains("不支持小程序");
+        }
+    }
 }

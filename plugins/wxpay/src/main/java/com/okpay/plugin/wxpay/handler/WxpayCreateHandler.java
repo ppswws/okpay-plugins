@@ -318,6 +318,37 @@ public class WxpayCreateHandler {
     }
 
     /**
+     * 小程序原生支付入口（/pay/minipay/{tradeNo}）：auth_code 由小程序 {@code wx.login}
+     * 取得并以 query 传入；身份兑换/风控/下单与收银台小程序链路同源，只把页面载荷转成
+     * {@code wx.requestPayment} 参数。
+     */
+    public PageOutcome miniPay(InvokeContext ctx) {
+        var cfg = WxpayConfig.from(ctx);
+        if (!cfg.modeSet().contains("2"))
+            throw new ExpectedFailureException("当前通道未开启微信小程序支付方式");
+        var miniAppId = cfg.miniAppId();
+        if (miniAppId == null) throw new ExpectedFailureException("缺少小程序配置（请先在后台绑定小程序）");
+        var authCode = queryParam(ctx, "auth_code");
+        if (authCode.isBlank()) throw new ExpectedFailureException("缺少auth_code");
+        return OAuthHelper.exchangeMiniOpenid(ctx, miniAppId, cfg.miniAppSecret(), authCode,
+                openid -> {
+                    var outcome = lockCreate(ctx, (ictx, icfg, iorder) ->
+                            jsapiFetch(ictx, icfg, iorder, miniAppId, openid));
+                    if (outcome instanceof PageOutcome.Page page
+                            && page.data() instanceof Map<?, ?> data
+                            && data.get("js_api_parameters") instanceof Map<?, ?> params) {
+                        var view = new LinkedHashMap<String, Object>();
+                        view.put("platform", "wechat");
+                        view.put("orderNo", ctx.getOrder().getTradeNo());
+                        view.put("payParams", params);
+                        return Pages.json(view);
+                    }
+                    if (outcome instanceof PageOutcome.Failed) return outcome;
+                    return Pages.fail("当前订单支付方式不支持小程序，请重新下单");
+                });
+    }
+
+    /**
      * 公众号本地页：未配置 → 预期失败；无 code → 微信内跳授权、其余 UA 出扫码中转页；
      * 有 code → null（继续 OAuth 兑换并下单）。
      */
@@ -343,9 +374,10 @@ public class WxpayCreateHandler {
         if (miniAppId == null) throw new ExpectedFailureException("缺少小程序配置（请先在后台绑定小程序）");
         if (!queryParam(ctx, "auth_code").isBlank()) return null;
         try {
+            // 小程序自己拉订单数据；入口只传单号 + 站点域，不再透传金额/收银台地址
             var scheme = OAuthHelper.getMiniScheme(ctx, miniAppId, cfg.miniAppSecret(), "page/pay",
-                    "real=" + toYuan(ctx.getOrder().getReal()) + "&url="
-                            + java.net.URLEncoder.encode(buildReturnUrl(ctx, cfg),
+                    "tradeNo=" + ctx.getOrder().getTradeNo() + "&siteDomain="
+                            + java.net.URLEncoder.encode(cfg.getSiteDomain(),
                             java.nio.charset.StandardCharsets.UTF_8));
             return Pages.page("wxpay_h5", scheme);
         } catch (InterruptedException e) {

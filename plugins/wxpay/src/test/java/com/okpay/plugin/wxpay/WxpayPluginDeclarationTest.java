@@ -1,5 +1,6 @@
 package com.okpay.plugin.wxpay;
 
+import com.okpay.plugin.PaymentChannel;
 import com.okpay.plugin.PluginDescriptorValidator;
 import com.okpay.plugin.enums.BizType;
 import org.junit.jupiter.api.DisplayName;
@@ -21,12 +22,13 @@ class WxpayPluginDeclarationTest {
     }
 
     @Test
-    @DisplayName("能力由注册表派生：微信下单 + cashier、两个通知、退款提交、订单/退款查询；无付款能力")
+    @DisplayName("能力由注册表派生：微信下单 + cashier/minipay、两个通知、退款提交、订单/退款查询；无付款能力")
     void capabilitiesDerivedFromHandlers() {
         var d = new WxpayPlugin().descriptor();
 
         assertThat(d.getCapabilities().getCreateMethods()).containsExactly("wxpay");
-        assertThat(d.getCapabilities().getPageFuncs()).containsExactly("cashier");
+        assertThat(d.getCapabilities().getPageFuncs())
+                .containsExactly(PaymentChannel.CASHIER_FUNC, PaymentChannel.MINI_PAY_FUNC);
         assertThat(d.getCapabilities().getNotifyFuncs())
                 .containsExactlyInAnyOrder("notify", "refundnotify");
         assertThat(d.getCapabilities().getSubmitBizTypes()).containsExactly(BizType.T_REF);

@@ -1,6 +1,7 @@
 package com.okpay.plugin.wxpay;
 
 import com.okpay.plugin.AbstractPaymentChannel;
+import com.okpay.plugin.PaymentChannel;
 import com.okpay.plugin.enums.BizType;
 import com.okpay.plugin.wxpay.handler.*;
 import org.pf4j.Extension;
@@ -22,6 +23,7 @@ public class WxpayPlugin extends AbstractPaymentChannel {
     public WxpayPlugin() {
         super(WxpayPluginDeclaration.declaration());
         onCreate("wxpay", createHandler::wxpay);
+        onPage(PaymentChannel.MINI_PAY_FUNC, createHandler::miniPay);
         // 通知
         onNotify("notify", notifyHandler::payNotify);
         onNotify("refundnotify", notifyHandler::refundNotify);

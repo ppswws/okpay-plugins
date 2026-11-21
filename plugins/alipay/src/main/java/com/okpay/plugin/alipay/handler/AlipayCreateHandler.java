@@ -98,6 +98,39 @@ public class AlipayCreateHandler {
         throw new ExpectedFailureException("订单支付页面数据尚未生成");
     }
 
+    /**
+     * 小程序原生支付入口（/pay/minipay/{tradeNo}）：小程序端 my.getAuthCode 后把 auth_code
+     * 以 query 传入；身份兑换/风控/建单与收银台 JSAPI 同源，只把页面载荷转换成原生支付参数。
+     */
+    public PageOutcome miniPay(InvokeContext ctx) {
+        var cfg = AlipayConfig.from(ctx);
+        // 小程序支付走 JSAPI 产品；未开启时明确失败，不猜渠道能力
+        if (!cfg.modeSet().contains("6"))
+            throw new ExpectedFailureException("当前通道未开启支付宝小程序支付方式");
+        var order = ctx.getOrder();
+        if (order == null) throw new ExpectedFailureException("订单为空");
+        return OAuthHelper.exchangeAlipayMiniIdentity(ctx, cfg.getAppId(), cfg.getAppPrivateKey(),
+                isProd(cfg), cfg.getAlipayPublicKey(), queryParam(ctx, "auth_code"),
+                buyer -> {
+                    var outcome = Sdk.lockCreate(ctx, () -> jsApi(ctx, cfg, order, buyer));
+                    if (outcome instanceof PageOutcome.Page page
+                            && page.data() instanceof Map<?, ?> data) {
+                        var tradeNo = data.get("alipay_trade_no");
+                        if (tradeNo != null && !tradeNo.toString().isBlank()) {
+                            var view = new LinkedHashMap<String, Object>();
+                            view.put("platform", "alipay");
+                            view.put("orderNo", order.getTradeNo());
+                            view.put("tradeNo", tradeNo.toString());
+                            view.put("money", order.getReal());
+                            view.put("subject", order.getSubject());
+                            return Pages.json(view);
+                        }
+                    }
+                    if (outcome instanceof PageOutcome.Failed) return outcome;
+                    return Pages.fail("当前订单支付方式不支持小程序，请重新下单");
+                });
+    }
+
     // =========================================================================
     // 支付模式
     // =========================================================================
