@@ -13,11 +13,22 @@
 
     <modules>
         <module>plugins/alipay</module>
+        <module>plugins/bbasfpay</module>
         <module>plugins/epay</module>
+        <module>plugins/ezfpay1</module>
+        <module>plugins/ezfpay2</module>
         <module>plugins/helipay</module>
+        <module>plugins/jczfpay</module>
+        <module>plugins/jgwsfpay</module>
+        <module>plugins/jksfpay</module>
         <module>plugins/joinpay</module>
+        <module>plugins/okpay</module>
+        <module>plugins/qtsfpay</module>
         <module>plugins/sumapay</module>
         <module>plugins/wxpay</module>
+        <module>plugins/xxsfpay</module>
+        <module>plugins/yyzfpay</module>
+        <module>plugins/yzsfpay</module>
     </modules>
 
     <properties>

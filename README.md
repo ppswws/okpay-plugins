@@ -12,11 +12,22 @@ okpay-plugins/
 ├── pom.xml                 父 POM（聚合器 + 版本统一管理）
 ├── plugins/                通道插件
 │   ├── alipay/             支付宝
+│   ├── bbasfpay/           BBA四方
 │   ├── epay/               彩虹易支付
+│   ├── ezfpay1/            易支付1
+│   ├── ezfpay2/            易支付2
 │   ├── helipay/            合利宝
+│   ├── jczfpay/            金蟾支付
+│   ├── jgwsfpay/           甲骨文四方
+│   ├── jksfpay/            金科四方
 │   ├── joinpay/            汇聚支付
+│   ├── okpay/              OK支付
+│   ├── qtsfpay/            七天四方
 │   ├── sumapay/            丰付支付
-│   └── wxpay/              微信支付（APIv3）
+│   ├── wxpay/              微信支付（APIv3）
+│   ├── xxsfpay/            XXPay四方
+│   ├── yyzfpay/            雨燕支付
+│   └── yzsfpay/            亚洲四方
 └── maven-repo/             闭源 SDK 构件仓库（okpay-plugin jar + pom + javadoc）
 ```
 
