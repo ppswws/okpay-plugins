@@ -81,15 +81,31 @@ class SumapayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("支付通知无 totalPrice → 跳过金额校验仍成功")
-    void orderNotifyWithoutPrice() throws Exception {
+    @DisplayName("支付通知无 totalPrice → 拒收 amount_missing，不推进")
+    void orderNotifyWithoutPriceRejected() throws Exception {
         var ctx = notifyCtx(orderForm(Map.of(
                 "requestId", "T1", "status", "2", "channelSn", "FX001"),
                 ORDER_NOTIFY_FIELDS));
+        var cb = ctx.getCallback();
 
         var resp = new SumapayNotifyHandler().notify(ctx);
 
-        assertThat(resp).isEqualTo(Notify.ok("success"));
+        assertThat(resp).isEqualTo(Notify.fail("amount_missing"));
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("支付通知 totalPrice 非数字 → 拒收 amount_invalid，不推进")
+    void orderNotifyInvalidPriceRejected() throws Exception {
+        var ctx = notifyCtx(orderForm(Map.of(
+                "requestId", "T1", "status", "2", "totalPrice", "abc"),
+                ORDER_NOTIFY_FIELDS));
+        var cb = ctx.getCallback();
+
+        var resp = new SumapayNotifyHandler().notify(ctx);
+
+        assertThat(resp).isEqualTo(Notify.fail("amount_invalid"));
+        verify(cb, never()).completeBiz(any());
     }
 
     @Test

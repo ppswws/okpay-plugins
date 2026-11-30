@@ -139,7 +139,8 @@ terminalIp 固定是刻意业务策略：渠道拒绝海外 IP，避免 VPN 用�
 - 支付通知字段：requestId, payId, fiscalDate, description, totalPrice, tradeAmount,
   tradeFee, status, bankCode, channelSn, openId, alipayUserId, resultSignature。
   验签字段序：requestId + payId + fiscalDate + description + totalPrice + tradeAmount + tradeFee。
-  status 必须为 "2"；requestId 必须等于订单号；totalPrice 存在时才校验金额；
+  status 必须为 "2"；requestId 必须等于订单号；totalPrice 必须存在且等于订单金额
+  （缺失 amount_missing / 非法 amount_invalid / 不符 amount_mismatch，均拒绝推进）；
   apiNo=channelSn；buyer：bankCode=wechatpay 取 openId，否则取 alipayUserId。
 - 退款通知字段：requestId, originalRequestId, refundResult, refundTime, resultSignature。
   验签字段序：requestId + originalRequestId + refundResult + refundTime。
@@ -219,7 +220,7 @@ terminalIp 固定是刻意业务策略：渠道拒绝海外 IP，避免 VPN 用�
 5. 退款无查单接口，最终结果只能靠退款通知；查单能力仅 T_PAY。
 6. 非当日退款依赖 IFSU0043/IFSU0040，且转入受理中不能自动重试（可能重复付款）。
 7. 查询请求的 requestType/requestStartTime 不参与签名；退款 refundMothed 也不参与签名。
-8. 支付通知 totalPrice 可能缺失，金额校验必须条件化；退款通知与付款至二级户通知共用回调时依赖双路径验签。
+8. 支付通知必须校验 totalPrice：缺失/非法/不符一律拒绝推进（amount_missing/amount_invalid/amount_mismatch），不得跳过；退款通知与付款至二级户通知共用回调时依赖双路径验签。
 9. 创建订单的产品参数（productId/productName/fund/merAcct/bizType/productNumber）不参与签名，
    当前按固定值下发；改产品参数不影响签名。
 10. IOZ2010/1017/1016/2011 来自企账宝 2.0 规范；旧版支付宝/微信独立文档中的 IOZ2003/1004/1003

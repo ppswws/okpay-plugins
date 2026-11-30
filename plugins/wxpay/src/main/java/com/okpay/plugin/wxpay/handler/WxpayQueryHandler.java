@@ -42,12 +42,11 @@ public class WxpayQueryHandler extends AbstractBizHandler {
 
             var state = node.path("trade_state").asString("");
             return switch (state) {
-                case "SUCCESS",
-                     // REFUND=交易成功后发生退款：交易本身已成功付入，退款归属退款单跟踪，不得判订单失败
-                     "REFUND" -> Responses.ok(
+                // 只认 SUCCESS；REFUND=支付成功后转入退款，不是支付成功信号，不得向 payment 传递
+                case "SUCCESS" -> Responses.ok(
                         node.path("transaction_id").asString(null),
                         node.path("payer").path("openid").asString(null), result);
-                // CLOSED/REVOKED/PAYERROR/未知状态（含订单不存在）同样不判失败，只保持待定
+                // REFUND/CLOSED/REVOKED/PAYERROR/未知状态（含订单不存在）一律不判成功，保持待定
                 default -> Responses.result(BizState.S_WAIT)
                         .code(state).msg(node.path("trade_state_desc").asString(null))
                         .buyer(node.path("payer").path("openid").asString(null))

@@ -346,6 +346,26 @@ class WxpayCombineQueryHandlerTest {
         }
     }
 
+    @Test
+    @DisplayName("单笔查单 trade_state=REFUND → S_WAIT（REFUND 不向 payment 传递支付成功信号）")
+    void singleRefundStaysWait() throws Exception {
+        var ctx = ctx(null, null);
+        var cb = ctx.getCallback();
+        when(cb.getSubOrders(any())).thenReturn(List.of());
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            stubGet(mocked, Map.of("/v3/pay/transactions/out-trade-no",
+                    "{\"trade_state\":\"REFUND\",\"transaction_id\":\"TX9\","
+                            + "\"payer\":{\"openid\":\"O1\"}}"));
+
+            var result = new WxpayQueryHandler().handle(ctx,
+                    BizRequest.builder().bizType(BizType.T_PAY).bizNo(TRADE_NO).build());
+
+            assertThat(result.getState()).isEqualTo(BizState.S_WAIT);
+            assertThat(result.getCode()).isEqualTo("REFUND");
+        }
+    }
+
     // =========================================================================
     // 合单退款查询（续退）
     // =========================================================================

@@ -46,9 +46,17 @@ public class SumapayNotifyHandler {
             return Notify.fail("fail");
         if (!order.getTradeNo().equals(params.get("requestId")))
             return Notify.fail("fail");
-        // 金额校验仅在有 totalPrice 时进行（部分场景渠道不返回金额字段）
+        // 金额必须校验：缺失/非法/不符一律拒收，不推进（与其他五个插件同一口径）
         var totalPrice = params.get("totalPrice");
-        if (totalPrice != null && !totalPrice.isBlank() && order.getReal() != toCents(totalPrice))
+        if (totalPrice == null || totalPrice.isBlank())
+            return Notify.fail("amount_missing");
+        final long notifyAmount;
+        try {
+            notifyAmount = toCents(totalPrice);
+        } catch (ExpectedFailureException e) {
+            return Notify.fail("amount_invalid");
+        }
+        if (order.getReal() != notifyAmount)
             return Notify.fail("amount_mismatch");
         var buyer = "wechatpay".equals(params.get("bankCode"))
                 ? params.get("openId") : params.get("alipayUserId");

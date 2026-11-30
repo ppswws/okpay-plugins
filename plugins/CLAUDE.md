@@ -1,9 +1,39 @@
 # okpay-plugins 插件开发指南
 
-本文是通道插件的开发准则（支付流程、S_FAIL / S_WAIT、`lockCreate` 用法）与渠道接口文档索引。
+本文是通道插件的开发准则（支付成功判定铁律、支付流程、S_FAIL / S_WAIT、`lockCreate` 用法）。新增插件必须先读 §0。
 仓库构建、目录结构、发布流程见仓库根 `README.md`。
 
 核心结论：**pay_url 是入口，ext 是“渠道是否已经请求并拿到可缓存支付数据”的唯一判据；渠道成功数据必须经 `Sdk.lockCreate` 写入 ext，失败/本地错误不得伪造 ext。**
+
+## 0. 铁律：支付成功判定（T_PAY，新增插件第一优先）
+
+> 本节是资金安全的硬约束。详细判定分层见 §3，`S_OK` / `S_FAIL` / `S_WAIT` 边界见 §4，宿主处理见 §5。
+
+### 0.1 异步通知（notify）
+
+1. **验签先行**：渠道通知必须有签名/可验证证书；缺签名或验签失败 → 返回非 success（如 `Notify.fail`），不得解析业务字段、不得推进。
+2. **解析成功**：通知报文缺失、不可解析、关键字段缺失 → 返回非 success。
+3. **只认文档支付态**：只有渠道文档明确的支付成功态才进入下一步；未支付/处理中/关闭/撤销/未知/业务码缺失一律不推进。**禁止兜底判定。**
+4. **订单号匹配**：通知里的商户订单号必须等于当前订单号；不一致 → 非 success。
+5. **金额匹配**：通知金额必须存在、可解析、且等于本地订单金额；缺失/非法/不符 → 非 success。**不得条件化跳过。**
+6. **完成顺序**：以上全部通过 → `Sdk.completeOrderOk` → 完成成功后才返回渠道成功应答（如 `success`）。完成异常/失败 → 返回非 success 让渠道重试；**禁止先 ack 成功再补单。**
+7. **非成功状态**：支付订单没有失败终态；非成功状态不得调用完成接口，不得用 `S_FAIL`；按渠道语义 ack 或返回失败重试，但不得推进。
+
+### 0.2 查单（query T_PAY）
+
+1. 超时/断连/空响应/不可解析/渠道有响应签名时验签失败/业务错误/未知状态 → `S_WAIT`，**不得 `S_OK`**。
+2. 只有文档支付态才 `S_OK`；HTTP 200、解析成功、业务码成功都不是支付成功；**禁止 default/兜底映射成功。**
+3. 响应带订单号/金额时，应与本地订单比对；不一致 → `S_WAIT`（加强项，建议所有新插件实现）。
+4. 支付查单不使用 `S_FAIL`；只有 `S_OK` 才允许宿主完成订单。
+5. 异常在插件内统一转 `S_WAIT`；**禁止 catch 后返回 `S_OK`**。
+
+### 0.3 宿主侧信号
+
+- `NotifyResponse.Ok` 只是 HTTP 应答，不代表支付成功；只有 `completeBiz(S_OK)` 才推进订单。
+- `S_OK` 必须带非空 `apiNo`；业务单号必须与当前调用上下文一致；插件/通道归属必须匹配。
+- **插件完成订单的唯一入口是异步通知**：只能在 notify 入口调用 `completeBiz`；**不能在查单（query）入口里额外调用 `completeBiz` 来完成订单**。create/query/submit/page 等入口调用会被宿主拒绝。
+- **查单与人工补单**：查单完成应返回 `BizResult(S_OK)`，由宿主推进；人工补单走运维接口。
+- 插件不得直接改订单状态、不得手写 `pay_url` / `ext`。
 
 ## 1. 两个字段
 
@@ -153,7 +183,7 @@ ext 为空 → create(ctx)                  // 渠道尚未请求，按当前浏
 | helipay | `rt2_retCode=0000` | 通知 `rt4_status=SUCCESS`；查单 `rt7_orderStatus=SUCCESS` | 成功 `rt5_status/rt8_orderStatus=SUCCESS`；失败 `FAIL/CLOSE`；其他 `S_WAIT` | 成功 `rt7_orderStatus=SUCCESS`；失败 `FAIL/REFUND`；其他 `S_WAIT` |
 | sumapay | `result=00000` | 通知/查单 `status=2`；`status=3`/其他 `S_WAIT` | 成功 `refundResult=0`；失败 `1`；其他 `S_WAIT` | 当前无付款提交/查单实现（以能力声明为准） |
 | epay | `code=1/200` | 查单 `code=1/200` | 以插件能力声明为准 | 以插件能力声明为准 |
-| wxpay | HTTP 2xx + 可解析验签（v3 无业务码） | `trade_state=SUCCESS`；`REFUND`=交易成功后已退款，支付交易本身成功；其他 `S_WAIT` | 成功 `refund_status=SUCCESS`；失败 `CLOSED`；`PROCESSING/ABNORMAL` `S_WAIT` | 当前无付款提交/查单实现（以能力声明为准） |
+| wxpay | HTTP 2xx + 可解析验签（v3 无业务码） | `trade_state=SUCCESS`；`REFUND` 及其他一律 `S_WAIT`（`REFUND` 不向 payment 传递支付成功信号） | 成功 `refund_status=SUCCESS`；失败 `CLOSED`；`PROCESSING/ABNORMAL` `S_WAIT` | 当前无付款提交/查单实现（以能力声明为准） |
 
 > 表中只列当前实现已接入的状态；未列出的状态一律不推进：支付订单查单/回调 `S_WAIT`，退款/付款 `S_WAIT`（只有明确失败才 `S_FAIL`）。
 
@@ -327,22 +357,17 @@ return Sdk.lockCreate(ctx, () -> {
 - [ ] **不实现 `onCashier`**：收银台由 SDK 基类固定重入 `create`；插件只需保证 `create` 对 PC/微信内/OAuth 回跳三种环境分别产出二维码/OAuth 跳转/渠道下单页。
 - [ ] JSPay/JSAPI 中转到渠道请求前：返回 `Page/Html/Json`，ext 保持空；OAuth 回跳后 `create` 必须继续请求渠道并写 ext。
 - [ ] 订单查单/回调：只有明确成功 `S_OK`；其余全部 `S_WAIT`，不返回 `S_FAIL`。
+- [ ] 支付通知：验签通过后必须校验订单号与金额；金额缺失/非法/不符一律拒收、不推进（不得条件化跳过）。
 - [ ] 退款/付款：只有渠道业务明确失败才 `S_FAIL`；查单“不存在”按渠道文档语义决定，否则 `S_WAIT`；sumapay 下单非 `00000` 一律 `S_FAIL`，退款/付款 `00001` 仍 `S_WAIT`。
 - [ ] 先解析响应再分类；HTTP 状态只在无法解析/二进制空响应时就地使用；不使用 `HttpResponse.isSuccess`（已删除）。
 - [ ] `lockCreate` 返回值直接透出，不二次改写；`Redirect` URL 为 http(s) 且 ≤1024。
 - [ ] JSAPI 参数 JSON 能解析即视为成功，不额外校验字段完整性。
 - [ ] 不按 message 文本判断结果；只用 `BizResult.state` / `PageOutcome` 类型。
+- [ ] 通知/查单测试覆盖验签失败、非支付态、未知态、解析失败、订单号/金额不符、完成失败；查单不得出现异常返回 `S_OK`。
 
-## 8. 通道接口文档
+## 8. 渠道文档与报文核对
 
-各插件目录下 `api.txt` 为对应渠道的接口文档抄录，随插件源码一起维护。
-
-| 渠道 | 说明 |
-|------|------|
-| joinpay | `api.txt` 已按官网现行版校正退款通知字段（见文件头「核对警告」） |
-| helipay | `api.txt` 自 okpay-pro 迁入，抄录版本可能落后于线上 |
-| alipay | 不在此仓库；官方 llms 文档在 okpay 仓库 `docs/llms文档/支付宝/`（该目录不入版本库） |
-| sumapay | 暂无接口文档抄录（okpay-pro 只留 Go 实现源码）；当前实现以代码字段表为准，补齐时向渠道方索取最新文档 |
+每个插件目录必须自带渠道接口抄录（`api.txt` / `api.md`），随插件源码一起维护；本指南不集中维护渠道文档索引。
 
 ### 使用注意
 
@@ -356,13 +381,3 @@ return Sdk.lockCreate(ctx, () -> {
 - **joinpay**：按文档固定字段序拼值（空值跳过），末尾拼密钥做 MD5；各表签名顺序见「签名顺序」列
 - **helipay**：`&` 分隔、按参数名排序拼值（**空值也拼 `&`**），末尾拼密钥；部分接口用国密 SM3
 - **alipay**：RSA2（SHA256withRSA），非 MD5 摘要；见官方开放平台文档
-
-### 迁移记录
-
-2026-10-17：joinpay / helipay 文档自 okpay-pro `services/plugins/*-go/api.txt` 迁入。
-okpay-pro 已停止维护，okpay-plugins 为插件唯一真源；后续文档修正请直接在本仓库进行。
-对比：epay-fork 内的 joinpay `api.txt` 为更旧抄录（无代付/余额/附录节），已就地同步了退款通知更正，
-但不再作为文档真源。
-
-2026-10-25：6 个插件迁移到 descriptor / S_WAIT 新 SDK（`PageOutcome`/`NotifyResponse`、`onCashier`、
-严格 S_FAIL 边界）；`mvn clean test` 475 tests 全绿，`maven-repo` 1.0.0 构件已同步。
