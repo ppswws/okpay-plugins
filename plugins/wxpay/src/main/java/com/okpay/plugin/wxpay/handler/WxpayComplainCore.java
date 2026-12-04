@@ -22,6 +22,10 @@ public class WxpayComplainCore {
 
     private static final Logger log = LoggerFactory.getLogger(WxpayComplainCore.class);
 
+    /** WechatPayV3Client 抛出的验签/解密失败码（SDK 未导出常量，按协议字符串匹配）。 */
+    private static final String WX_CODE_VERIFY = "VERIFY";
+    private static final String WX_CODE_NOTIFY_DECRYPT = "NOTIFY_DECRYPT";
+
     /**
      * 拉取一页投诉。游标即 offset；total_count 仅首页返回，据此判断是否还有下一页。
      * 单页固定 {@link ComplaintHandler#SYNC_PAGE_SIZE}：微信 limit 过大时会返回
@@ -115,8 +119,8 @@ public class WxpayComplainCore {
         try {
             var headerList = new LinkedHashMap<String, List<String>>();
             headers.forEach((k, v) -> headerList.put(k, List.of(v)));
-            var parsed = buildClient(cfg).parseNotify(
-                    new String(body, StandardCharsets.UTF_8), headerList);
+            var rawBody = body == null ? "" : new String(body, StandardCharsets.UTF_8);
+            var parsed = buildClient(cfg).parseNotify(rawBody, headerList);
             return CallbackResult.builder()
                     .source(ComplaintSource.WXPAY)
                     .complaintId(parsed.path("complaint_id").asString(null))
@@ -124,14 +128,52 @@ public class WxpayComplainCore {
                     .ackStatus(200).ackContent("{\"code\":\"SUCCESS\"}").contentType("application/json")
                     .build(); // 应答体为微信 v3 通知标准成功格式
         } catch (Exception e) {
+            // 签名探测流量（WECHATPAY/SIGNTEST/）不特殊处理：与普通验签失败一样回失败，
+            // 宿主按应答状态让微信重发正确签名；探测与真实失败仅在宿主日志层区分
             if (!PluginLog.isExpected(e)) {
                 log.error("投诉回调解析失败", e);
             }
-            return CallbackResult.builder().ackStatus(500)
-                    .ackContent("{\"code\":\"FAIL\",\"message\":\"callback error\"}")
-                    .contentType("application/json").build();
+            return failAck(failureReason(e));
         }
     }
+
+    /**
+     * 回调失败分类：reason 即回包 message，status 按语义分层——上游签名/报文不合法用 4xx，
+     * 我方配置/处理故障才用 5xx。微信只看 2xx 与非 2xx，两者都会触发正确签名重发，行为不变。
+     */
+    private enum CallbackFailure {
+        VERIFY("verify_failed", 403),
+        DECRYPT("decrypt_failed", 400),
+        CONFIG("config_error", 500),
+        OTHER("callback_error", 500);
+
+        private final String reason;
+        private final int status;
+
+        CallbackFailure(String reason, int status) {
+            this.reason = reason;
+            this.status = status;
+        }
+    }
+
+    private static CallbackResult failAck(CallbackFailure failure) {
+        return CallbackResult.builder().ackStatus(failure.status)
+                .ackContent("{\"code\":\"FAIL\",\"message\":\"" + failure.reason + "\"}")
+                .contentType("application/json").build();
+    }
+
+    private static CallbackFailure failureReason(Throwable error) {
+        for (Throwable current = error; current != null;
+             current = current.getCause() == current ? null : current.getCause()) {
+            if (current instanceof WechatPayException wx) {
+                if (WX_CODE_VERIFY.equals(wx.code())) return CallbackFailure.VERIFY;
+                if (WX_CODE_NOTIFY_DECRYPT.equals(wx.code())) return CallbackFailure.DECRYPT;
+            }
+            if (current instanceof ExpectedFailureException) return CallbackFailure.CONFIG;
+        }
+        return CallbackFailure.OTHER;
+    }
+
 
     public ComplaintMediaRef uploadMedia(ChannelConfig cfg, ComplaintRef ref,
                                          byte[] fileData, String filename) {
