@@ -93,7 +93,6 @@ public class Ezfpay1Handler {
 
     public BizResult query(InvokeContext ctx, BizRequest req) {
         var order = ctx.getOrder();
-        var cfg = Ezfpay1Config.from(ctx);
         var q = queryRaw(ctx, order.getTradeNo());
         if (q.resp() == null) return Responses.wait("QUERY_ERROR", "订单查询暂时失败");
         if (!"0".equals(q.top().get("status"))) {

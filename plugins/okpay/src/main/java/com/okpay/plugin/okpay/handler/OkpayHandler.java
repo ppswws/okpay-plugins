@@ -10,7 +10,6 @@ import com.okpay.plugin.model.InvokeContext;
 import com.okpay.plugin.model.NotifyResponse;
 import com.okpay.plugin.model.OrderSnapshot;
 import com.okpay.plugin.model.PageOutcome;
-import com.okpay.plugin.model.RefundSnapshot;
 import com.okpay.plugin.okpay.util.OkpayConfig;
 import com.okpay.plugin.okpay.util.OkpaySign;
 import com.okpay.plugin.sdk.HttpHelper;
