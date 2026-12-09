@@ -2,7 +2,7 @@
 
 来源：`epay-fork/plugins/jinkepay`。
 
-插件配置字段：`apiUrl`（接口根地址）、`mchId`（商户号）、`secretKey`（商户密钥）、`productId`（通道类型，数字）。
+插件配置字段：`apiUrl`（接口根地址）、`mchId`（商户号）、`secretKey`（商户密钥）、`productId`（通道类型/产品编码，按配置原样下发）。
 
 ## 1. 协议
 
@@ -15,7 +15,7 @@
 
 `POST {apiUrl}/api/v1/pay/unifiedOrder`
 
-请求：`mchId/productId(数字)/outTradeNo/amount(分)/reqTime(13位毫秒)/notifyUrl/returnUrl/userIp/sign`。
+请求：`mchId/productId(按配置原样下发)/outTradeNo/amount(分)/reqTime(13位毫秒)/notifyUrl/returnUrl/userIp/sign`。
 
 响应：`code=0` 成功；`data.payUrl` 支付地址；`data.sign` 存在时不参与判定（统一策略响应不验签）。
 
@@ -35,6 +35,7 @@ POST JSON：`mchId/productId/tradeNo/outTradeNo/amount(分)/payAmount/state=1/..
 
 ## 5. 与源实现的差异
 
+- `productId` 不做数字转换（源实现为 `intval`），字母数字编码按配置原样下发。
 - 强制二次查单。
 - 本批新增插件统一策略：响应一律不验签（无论是否返回 sign）；异步通知必须验签。
 - JSON 数字按 PHP 规则参与验签（`100.0 → 100`）。

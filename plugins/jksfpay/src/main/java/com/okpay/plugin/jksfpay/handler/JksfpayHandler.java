@@ -12,7 +12,6 @@ import com.okpay.plugin.model.InvokeContext;
 import com.okpay.plugin.model.NotifyResponse;
 import com.okpay.plugin.model.OrderSnapshot;
 import com.okpay.plugin.model.PageOutcome;
-import com.okpay.plugin.sdk.ExpectedFailureException;
 import com.okpay.plugin.sdk.HttpHelper;
 import com.okpay.plugin.sdk.Notify;
 import com.okpay.plugin.sdk.Pages;
@@ -48,7 +47,7 @@ public class JksfpayHandler {
             var order = ctx.getOrder();
             var params = new LinkedHashMap<String, Object>();
             params.put("mchId", cfg.getMchId());
-            params.put("productId", parseProductId(cfg.getProductId()));
+            params.put("productId", cfg.getProductId());
             params.put("outTradeNo", order.getTradeNo());
             params.put("amount", order.getReal());
             params.put("reqTime", System.currentTimeMillis());
@@ -139,14 +138,6 @@ public class JksfpayHandler {
         var root = JksfpaySign.parseObject(resp.bodyAsString());
         return new Parsed(JksfpaySign.textMap(root),
                 JksfpaySign.textMap(asMap(root.get("data"))), resp);
-    }
-
-    private static long parseProductId(String raw) {
-        try {
-            return Long.parseLong(raw.trim());
-        } catch (NumberFormatException e) {
-            throw new ExpectedFailureException("通道类型 productId 非法[" + raw + "]");
-        }
     }
 
     private static boolean isPaid(Map<String, String> data, OrderSnapshot order) {

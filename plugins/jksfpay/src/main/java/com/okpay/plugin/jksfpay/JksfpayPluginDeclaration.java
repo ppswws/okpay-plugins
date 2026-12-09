@@ -24,7 +24,7 @@ final class JksfpayPluginDeclaration {
                                 Map.entry("mchId", InputField.builder().name("商户号").type("input").required(true).build()),
                                 Map.entry("secretKey", InputField.builder().name("商户密钥").type("input").required(true).build()),
                                 Map.entry("productId", InputField.builder().name("通道类型").type("input")
-                                        .note("渠道提供的通道类型，填写数字，如 901").required(true).build())
+                                        .note("渠道提供的通道类型或产品编码").required(true).build())
                         ))
                         .note("支持支付宝、微信、云闪付。")
                         .build())

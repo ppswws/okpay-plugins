@@ -77,9 +77,33 @@ class JksfpayHandlerTest {
         @SuppressWarnings("unchecked")
         var sent = (Map<String, Object>) HttpHelper.MAPPER.readValue(captured[1], Map.class);
         assertThat(sent).containsEntry("mchId", "M1")
-                .containsEntry("productId", 901)
+                .containsEntry("productId", "901")
                 .containsEntry("outTradeNo", TRADE_NO)
                 .containsEntry("amount", 100);
+        assertThat(JksfpaySign.verify(JksfpaySign.textMap(sent), KEY)).isTrue();
+    }
+
+    @Test
+    @DisplayName("productId 为字母数字编码 → 原样下发")
+    void createNonNumericProductIdSentAsIs() throws Exception {
+        var ctx = ctx(mock(HostCallback.class), "T888");
+        when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+        var captured = new String[1];
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv -> {
+                captured[0] = inv.getArgument(2);
+                var data = new LinkedHashMap<String, Object>();
+                data.put("payUrl", "https://pay.jg/1");
+                return response(200, signedResponse(data, null));
+            });
+
+            var outcome = new JksfpayHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Redirect.class);
+        }
+        @SuppressWarnings("unchecked")
+        var sent = (Map<String, Object>) HttpHelper.MAPPER.readValue(captured[0], Map.class);
+        assertThat(sent).containsEntry("productId", "T888");
         assertThat(JksfpaySign.verify(JksfpaySign.textMap(sent), KEY)).isTrue();
     }
 
@@ -404,11 +428,15 @@ class JksfpayHandlerTest {
     }
 
     private static InvokeContext ctx(HostCallback cb) {
+        return ctx(cb, "901");
+    }
+
+    private static InvokeContext ctx(HostCallback cb, String productId) {
         var order = OrderSnapshot.builder()
                 .tradeNo(TRADE_NO).type("alipay").real(REAL).ip("1.2.3.4").build();
         return InvokeContext.builder()
                 .requestId("r1")
-                .channel(ChannelSnapshot.builder().cfgRaw(cfgRaw()).build())
+                .channel(ChannelSnapshot.builder().cfgRaw(cfgRaw(productId)).build())
                 .order(order)
                 .callback(cb)
                 .config(ConfigSnapshot.builder()
@@ -418,13 +446,13 @@ class JksfpayHandlerTest {
                 .build();
     }
 
-    private static byte[] cfgRaw() {
+    private static byte[] cfgRaw(String productId) {
         try {
             var cfg = new LinkedHashMap<String, Object>();
             cfg.put("apiUrl", "https://gw.test/");
             cfg.put("mchId", "M1");
             cfg.put("secretKey", KEY);
-            cfg.put("productId", "901");
+            cfg.put("productId", productId);
             return HttpHelper.MAPPER.writeValueAsBytes(cfg);
         } catch (Exception e) {
             throw new IllegalStateException("通道配置序列化失败", e);
