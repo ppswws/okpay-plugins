@@ -35,7 +35,8 @@ import com.okpay.plugin.sdk.ExpectedFailureException;
  * 回调按 msg_method 分流、同步合并返回；单号本身不编码来源。</p>
  *
  * <p>负责：构建客户端 → 调用支付宝 API → 转换为标准化的 {@link ComplaintRecord}。
- * 外部调用失败向宿主抛出，由宿主统一转换和记录，避免“返回空结果但接口成功”。</p>
+ * 另负责把宿主本地留言/退款消息合并进投诉消息流：支付宝上游详情没有退款事件，
+ * RiskGO 也没有回复历史。外部调用失败向宿主抛出，由宿主统一转换和记录，避免“返回空结果但接口成功”。</p>
  */
 public class AlipayComplainCore {
 
@@ -46,6 +47,10 @@ public class AlipayComplainCore {
 
     private static final String MSG_TRADECOMPLAIN = "alipay.merchant.tradecomplain.changed";
     private static final String MSG_RISK = "alipay.security.risk.complaints.merchants.notify";
+
+    /** 官方 reply_content 条件必选：全额退款/不认可举报的证明材料可空，其余结果码必须填写。 */
+    private static final Set<String> RISK_CONTENT_OPTIONAL_CODES =
+            Set.of("REFUND", "SUBMIT_PROOF_NOT_CONTACTED");
 
     /** 是否 RiskGO 来源（来源判定统一在此收口）。 */
     static boolean isRisk(ComplaintRef ref) {
@@ -225,6 +230,28 @@ public class AlipayComplainCore {
             }
             throw new ExpectedFailureException("支付宝" + label + "详情查询失败, complaintId=" + complaintId, e);
         }
+    }
+
+    // =========================================================================
+    // 本地时间线
+    // =========================================================================
+
+    /**
+     * 合并宿主本地留言/退款消息：支付宝两套投诉体系的上游详情都没有退款事件，
+     * RiskGO 还缺回复历史；由插件统一拼进 messages 并按时间排序。
+     */
+    public ComplaintRecord mergeLocalMessages(ComplaintRecord record,
+                                              List<ComplaintRecord.MessageRecord> localMessages,
+                                              List<ComplaintRecord.MessageRecord> refundMessages) {
+        if (record == null) return record;
+        var messages = new ArrayList<ComplaintRecord.MessageRecord>();
+        if (record.getMessages() != null) messages.addAll(record.getMessages());
+        if (localMessages != null) messages.addAll(localMessages);
+        if (refundMessages != null) messages.addAll(refundMessages);
+        messages.sort(Comparator.comparing(ComplaintRecord.MessageRecord::getCreatedAt,
+                Comparator.nullsLast(Comparator.naturalOrder())));
+        record.setMessages(messages);
+        return record;
     }
 
     // =========================================================================
@@ -492,9 +519,12 @@ public class AlipayComplainCore {
     }
 
     private void finishRisk(ChannelConfig cfg, ComplaintFinishParams params) {
-        if (params.getResultCode() == null || params.getResultCode().isBlank())
+        var resultCode = params.getResultCode() == null ? "" : params.getResultCode().trim();
+        if (resultCode.isEmpty())
             throw new ExpectedFailureException("支付宝消费者投诉完成需选择处理结果码");
-        if (params.getContent() == null || params.getContent().isBlank())
+        var content = params.getContent() == null ? "" : params.getContent().trim();
+        // 官方 reply_content 条件必选：全额退款/不认可举报的证明材料可空，其余结果码必须填写
+        if (content.isEmpty() && !RISK_CONTENT_OPTIONAL_CODES.contains(resultCode))
             throw new ExpectedFailureException("支付宝消费者投诉完成需填写回复内容");
         final long id;
         try {
@@ -505,10 +535,11 @@ public class AlipayComplainCore {
         }
         var biz = new LinkedHashMap<String, Object>();
         biz.put("id_list", List.of(id));
-        biz.put("process_code", params.getResultCode());
-        biz.put("reply_content", params.getContent());
+        biz.put("process_code", resultCode);
+        if (!content.isEmpty()) biz.put("reply_content", content);
+        // 处理说明独立展示为商家回复（由宿主本地留痕），remark 只承载调用方显式传入的内部备注
         if (params.getRemark() != null && !params.getRemark().isBlank())
-            biz.put("remark", params.getRemark());
+            biz.put("remark", params.getRemark().trim());
         var imgFiles = riskImageFiles(params.getImages());
         if (imgFiles != null) biz.put("img_file_list", imgFiles);
         try {

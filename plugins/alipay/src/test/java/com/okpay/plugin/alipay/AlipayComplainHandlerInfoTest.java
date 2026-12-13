@@ -1,7 +1,10 @@
 package com.okpay.plugin.alipay;
 
 import com.okpay.plugin.ComplaintHandler;
+import com.okpay.plugin.ComplaintTimelineSupport;
 import com.okpay.plugin.PluginDescriptorValidator;
+import com.okpay.plugin.model.ComplaintRef;
+import com.okpay.plugin.model.ComplaintSource;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -46,9 +49,24 @@ class AlipayComplainHandlerInfoTest {
     }
 
     @Test
-    @DisplayName("同 jar 提供 PaymentChannel + ComplaintHandler 两种扩展")
+    @DisplayName("同 jar 提供 PaymentChannel + ComplaintHandler + 可选时间线能力")
     void bothExtensionsProvided() {
-        assertThat(new AlipayComplainHandler()).isInstanceOf(ComplaintHandler.class);
+        var handler = new AlipayComplainHandler();
+        assertThat(handler).isInstanceOf(ComplaintHandler.class);
+        assertThat(handler).isInstanceOf(ComplaintTimelineSupport.class);
         assertThat(new AlipayPlugin().descriptor().getDeclaration().getComplaint()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("本地留痕能力：商家回复仅 RiskGO；完成留言两个来源都留痕")
+    void localTimelineCapabilitiesFollowSource() {
+        var handler = new AlipayComplainHandler();
+        var risk = new ComplaintRef(ComplaintSource.ALIPAY_RISK, "1");
+        var trade = new ComplaintRef(ComplaintSource.ALIPAY_TRADE, "2");
+
+        assertThat(handler.persistReplyLocally(risk)).isTrue();
+        assertThat(handler.persistFinishReplyLocally(risk)).isTrue();
+        assertThat(handler.persistReplyLocally(trade)).isFalse();
+        assertThat(handler.persistFinishReplyLocally(trade)).isTrue();
     }
 }

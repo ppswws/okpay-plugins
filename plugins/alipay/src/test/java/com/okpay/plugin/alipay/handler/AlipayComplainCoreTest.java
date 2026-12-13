@@ -9,6 +9,7 @@ import com.okpay.plugin.model.ComplaintRef;
 import com.okpay.plugin.model.ComplaintSource;
 import com.okpay.plugin.model.ReplyParams;
 import com.okpay.plugin.sdk.AlipayOpenApiClient;
+import com.okpay.plugin.sdk.ExpectedFailureException;
 import com.okpay.plugin.sdk.HttpHelper;
 import com.okpay.plugin.sdk.RsaKeys;
 import org.junit.jupiter.api.BeforeAll;
@@ -23,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -502,7 +504,97 @@ class AlipayComplainCoreTest {
                 .contains("method=alipay.security.risk.complaint.process.finish")
                 .contains("\"id_list\":[31304792]")
                 .contains("\"process_code\":\"REFUND\"")
-                .contains("\"reply_content\":\"已退款\"");
+                .contains("\"reply_content\":\"已退款\"")
+                // 处理说明走独立商家回复留痕，不再折叠进 process_remark
+                .doesNotContain("\"remark\"");
+    }
+
+    @Test
+    @DisplayName("RiskGO 完成：全额退款允许空处理说明，不传 reply_content")
+    void finishRiskComplaintAllowsBlankContentForRefund() {
+        assertBlankContentAllowed("REFUND");
+    }
+
+    @Test
+    @DisplayName("RiskGO 完成：不认可举报的证明材料允许空处理说明")
+    void finishRiskComplaintAllowsBlankContentForProof() {
+        assertBlankContentAllowed("SUBMIT_PROOF_NOT_CONTACTED");
+    }
+
+    private void assertBlankContentAllowed(String resultCode) {
+        var bodyRef = new AtomicReference<String>();
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class, CALLS_REAL_METHODS)) {
+            mocked.when(() -> HttpHelper.post(any(), anyString(), anyString(), anyString()))
+                    .thenAnswer(inv -> {
+                        bodyRef.set(inv.getArgument(2).toString());
+                        return signedJson("alipay_security_risk_complaint_process_finish_response",
+                                "{\"code\":\"10000\",\"msg\":\"Success\",\"complaint_process_success\":true}");
+                    });
+
+            core.finish(cfg(), ComplaintFinishParams.builder()
+                    .ref(riskRef("31304792"))
+                    .resultCode(resultCode).content("").build());
+        }
+
+        var decoded = URLDecoder.decode(bodyRef.get(), StandardCharsets.UTF_8);
+        assertThat(decoded)
+                .contains("\"process_code\":\"" + resultCode + "\"")
+                .doesNotContain("reply_content")
+                .doesNotContain("\"remark\"");
+    }
+
+    @Test
+    @DisplayName("RiskGO 完成：非豁免结果码（协商一致）空处理说明直接拒绝，不调用上游")
+    void finishRiskComplaintRequiresContentForConsensus() {
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class, CALLS_REAL_METHODS)) {
+            assertThatThrownBy(() -> core.finish(cfg(), ComplaintFinishParams.builder()
+                    .ref(riskRef("31304792"))
+                    .resultCode("CONSENSUS_WITH_CLIENT").content("  ").build()))
+                    .isInstanceOf(ExpectedFailureException.class)
+                    .hasMessageContaining("需填写回复内容");
+            mocked.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    @DisplayName("本地消息：宿主留言/退款消息拼入上游消息并按时间排序")
+    void mergesLocalMessages() {
+        var upstream = ComplaintRecord.MessageRecord.builder()
+                .role(ComplaintRecord.MessageRecord.ROLE_USER)
+                .name("用户").content("投诉内容")
+                .createdAt(LocalDateTime.of(2026, 8, 10, 10, 0)).build();
+        var record = ComplaintRecord.builder()
+                .source(ComplaintSource.ALIPAY_RISK).complaintId("31304792")
+                .messages(List.of(upstream)).build();
+        var localReply = ComplaintRecord.MessageRecord.builder()
+                .role(ComplaintRecord.MessageRecord.ROLE_MERCHANT)
+                .name("商家").content("已给用户退款")
+                .createdAt(LocalDateTime.of(2026, 8, 10, 12, 0)).build();
+        var refundMessages = List.of(
+                ComplaintRecord.MessageRecord.builder()
+                        .role(ComplaintRecord.MessageRecord.ROLE_SYSTEM).name("系统")
+                        .content("商户发起退款 29.66 元")
+                        .createdAt(LocalDateTime.of(2026, 8, 10, 11, 0)).build(),
+                ComplaintRecord.MessageRecord.builder()
+                        .role(ComplaintRecord.MessageRecord.ROLE_SYSTEM).name("系统")
+                        .content("退款到账 29.66 元")
+                        .createdAt(LocalDateTime.of(2026, 8, 10, 11, 1)).build(),
+                ComplaintRecord.MessageRecord.builder()
+                        .role(ComplaintRecord.MessageRecord.ROLE_SYSTEM).name("系统")
+                        .content("商户发起退款 10.00 元")
+                        .createdAt(LocalDateTime.of(2026, 8, 10, 13, 0)).build());
+
+        var merged = core.mergeLocalMessages(record, List.of(localReply), refundMessages);
+
+        assertThat(merged.getMessages()).extracting(ComplaintRecord.MessageRecord::getContent)
+                .containsExactly(
+                        "投诉内容",
+                        "商户发起退款 29.66 元",
+                        "退款到账 29.66 元",
+                        "已给用户退款",
+                        "商户发起退款 10.00 元");
+        assertThat(merged.getMessages().get(1).getRole())
+                .isEqualTo(ComplaintRecord.MessageRecord.ROLE_SYSTEM);
     }
 
     @Test
