@@ -17,6 +17,7 @@
         <module>plugins/epay</module>
         <module>plugins/ezfpay1</module>
         <module>plugins/ezfpay2</module>
+        <module>plugins/hasfpay</module>
         <module>plugins/helipay</module>
         <module>plugins/jczfpay</module>
         <module>plugins/jgwsfpay</module>

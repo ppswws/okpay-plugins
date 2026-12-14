@@ -16,6 +16,7 @@ okpay-plugins/
 │   ├── epay/               彩虹易支付
 │   ├── ezfpay1/            易支付1
 │   ├── ezfpay2/            易支付2
+│   ├── hasfpay/            HA四方
 │   ├── helipay/            合利宝
 │   ├── jczfpay/            金蟾支付
 │   ├── jgwsfpay/           甲骨文四方
