@@ -28,7 +28,6 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -149,7 +148,7 @@ class AlipayCombineNotifyHandlerTest {
                 "[" + result(subNo(1), "TX1", "SUCCESS") + "," + result(subNo(2), "TX2", "SUCCESS") + "]")));
         var cb = ctx.getCallback();
         // 第一次 getSubOrders（通知循环）返回真实子单；第二次（queryOrder 内）返回空，走单笔查询路径
-        when(cb.getSubOrders(any())).thenReturn(subs(15000), List.of());
+        when(cb.getSubOrders(any())).thenReturn(subs(15000)).thenReturn(List.of());
 
         // handleMergeNotify 完成子单累计后调 queryOrder 确认终态（HttpHelper.post stub 供查单应答）
         var queryBody = signedResponseWith(KP.getPrivate(), "alipay_trade_query_response",

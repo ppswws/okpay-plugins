@@ -475,7 +475,7 @@ public class AlipayCreateHandler {
             var fr = App.execute(ctx, cfg, order);
             return PageCache.fromMap(fr.payload());
         } catch (Exception e) {
-            throw new ResultUnknownException("拉起支付宝失败: " + e.getMessage(), e);
+            throw new FailureException("拉起支付宝失败: " + e.getMessage(), e);
         }
     }
 

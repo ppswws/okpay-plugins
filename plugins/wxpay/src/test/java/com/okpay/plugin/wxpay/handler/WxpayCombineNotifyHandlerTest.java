@@ -159,21 +159,6 @@ class WxpayCombineNotifyHandlerTest {
                 bodyJson.getBytes(StandardCharsets.UTF_8), "req", 10, 1);
     }
 
-    private String queryCombineSuccess() {
-        return "{\"combine_out_trade_no\":\"" + TRADE_NO + "\","
-                + "\"sub_orders\":["
-                + "{\"out_trade_no\":\"" + Sdk.subTradeNo(TRADE_NO, 1) + "\","
-                + "\"transaction_id\":\"TX1\",\"trade_state\":\"SUCCESS\","
-                + "\"amount\":{\"total_amount\":10000}},"
-                + "{\"out_trade_no\":\"" + Sdk.subTradeNo(TRADE_NO, 2) + "\","
-                + "\"transaction_id\":\"TX2\",\"trade_state\":\"SUCCESS\","
-                + "\"amount\":{\"total_amount\":10000}},"
-                + "{\"out_trade_no\":\"" + Sdk.subTradeNo(TRADE_NO, 3) + "\","
-                + "\"transaction_id\":\"TX3\",\"trade_state\":\"SUCCESS\","
-                + "\"amount\":{\"total_amount\":10000}}],"
-                + "\"combine_payer_info\":{\"openid\":\"QOPENID1\"}}";
-    }
-
     /** 平台证书下载 stub（client 懒加载）。 */
     private static void stubPlatformCertDownload(MockedStatic<HttpHelper> mocked) throws Exception {
         stubGetWithQuery(mocked, null);

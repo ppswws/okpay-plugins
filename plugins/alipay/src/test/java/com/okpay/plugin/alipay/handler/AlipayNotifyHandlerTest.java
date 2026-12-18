@@ -1,7 +1,6 @@
 package com.okpay.plugin.alipay.handler;
 
 import com.okpay.plugin.HostCallback;
-import com.okpay.plugin.enums.BizState;
 import com.okpay.plugin.model.ChannelSnapshot;
 import com.okpay.plugin.model.CompleteBizRequest;
 import com.okpay.plugin.model.InvokeContext;
@@ -460,10 +459,6 @@ class AlipayNotifyHandlerTest {
         return signedResponseWith(KP.getPrivate(), "alipay_trade_fastpay_refund_query_response",
                 "{\"code\":\"10000\",\"msg\":\"Success\","
                         + "\"out_request_no\":\"" + outRequestNo + "\"}");
-    }
-
-    private static byte[] signedResponse(String nodeName, String nodeJson) throws Exception {
-        return signedResponseWith(KP.getPrivate(), nodeName, nodeJson);
     }
 
     private static byte[] signedResponseWith(java.security.PrivateKey key, String nodeName, String nodeJson) throws Exception {

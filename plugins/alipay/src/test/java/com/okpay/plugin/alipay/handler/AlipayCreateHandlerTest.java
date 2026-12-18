@@ -14,7 +14,6 @@ import com.okpay.plugin.model.RequestSnapshot;
 import com.okpay.plugin.sdk.ExpectedFailureException;
 import com.okpay.plugin.sdk.HttpHelper;
 import com.okpay.plugin.sdk.RsaKeys;
-import com.okpay.plugin.sdk.ResultUnknownException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

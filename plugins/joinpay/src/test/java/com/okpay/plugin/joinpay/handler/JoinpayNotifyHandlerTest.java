@@ -28,8 +28,6 @@ import java.util.function.Supplier;
 
 import org.mockito.MockedStatic;
 
-import java.nio.charset.StandardCharsets;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;

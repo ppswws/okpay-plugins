@@ -1,6 +1,5 @@
 package com.okpay.plugin.okpay.util;
 
-import com.okpay.plugin.sdk.HttpHelper;
 import com.okpay.plugin.sdk.PaymentUtils;
 
 import java.math.BigDecimal;

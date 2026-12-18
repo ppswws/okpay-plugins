@@ -17,7 +17,6 @@ import com.okpay.plugin.sdk.Notify;
 import com.okpay.plugin.sdk.Pages;
 import com.okpay.plugin.sdk.PaymentPaths;
 import com.okpay.plugin.sdk.Responses;
-import com.okpay.plugin.sdk.ResultUnknownException;
 import com.okpay.plugin.sdk.Sdk;
 import com.okpay.plugin.xxsfpay.util.XxsfpayConfig;
 import com.okpay.plugin.xxsfpay.util.XxsfpaySign;

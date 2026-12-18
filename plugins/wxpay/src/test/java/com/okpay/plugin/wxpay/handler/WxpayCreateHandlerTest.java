@@ -10,7 +10,6 @@ import com.okpay.plugin.model.OrderSnapshot;
 import com.okpay.plugin.model.PageOutcome;
 import com.okpay.plugin.model.RequestSnapshot;
 import com.okpay.plugin.sdk.HttpHelper;
-import com.okpay.plugin.sdk.ResultUnknownException;
 import com.okpay.plugin.sdk.RsaKeys;
 import com.okpay.plugin.wxpay.WxpayPlugin;
 import org.junit.jupiter.api.BeforeAll;

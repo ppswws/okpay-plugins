@@ -16,7 +16,6 @@ import com.okpay.plugin.sdk.HttpHelper;
 import com.okpay.plugin.sdk.Pages;
 import com.okpay.plugin.sdk.PageCache;
 import com.okpay.plugin.sdk.PaymentUtils;
-import com.okpay.plugin.sdk.ResultUnknownException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
