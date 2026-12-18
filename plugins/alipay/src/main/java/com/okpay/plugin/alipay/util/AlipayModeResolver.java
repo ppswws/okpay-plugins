@@ -22,12 +22,13 @@ import java.util.Set;
  * (e) 开 1                             → PAGE（电脑网站）
  * (f) 开 5                             → APP
  * (g) 开 6                             → JSAPI
+ * (h) 开 8                             → RECEIPT（经营收款单，兜底优先级最后）
  * </pre>
  */
 public final class AlipayModeResolver {
 
-    /** 支付方式枚举（与 biztype_alipay 选项 1-7 一一对应；JSPAY_RELAY 是 JSPAY 的本地展示形态，不是独立渠道产品） */
-    public enum Mode { PAGE, WAP, QRCODE, JSPAY, JSPAY_RELAY, APP, JSAPI }
+    /** 支付方式枚举（与 biztype_alipay 选项 1-8 一一对应；JSPAY_RELAY 是 JSPAY 的本地展示形态，不是独立渠道产品） */
+    public enum Mode { PAGE, WAP, QRCODE, JSPAY, JSPAY_RELAY, APP, JSAPI, RECEIPT }
 
     private AlipayModeResolver() {}
 
@@ -35,7 +36,7 @@ public final class AlipayModeResolver {
      * 按访问 UA 与已开启方式解析实际支付模式；所有方式都未命中返回 null。
      *
      * @param ua      浏览器 User-Agent（可空）
-     * @param modes   已开启方式编号集合（"1".."7"）
+     * @param modes   已开启方式编号集合（"1".."8"）
      * @param paymode 当面付优先（alipay_paymode）：开电脑网站且有扫码产品时改走当面付扫码
      */
     public static Mode resolve(String ua, Set<String> modes, boolean paymode) {
@@ -46,6 +47,7 @@ public final class AlipayModeResolver {
         boolean hasWap = modes.contains("2");
         boolean hasScan = modes.contains("3") || modes.contains("7");
         boolean hasJsPay = modes.contains("4");
+        boolean hasReceipt = modes.contains("8");
 
         // (a) 支付宝 App 内置浏览器（AlipayClient）：当面付JS 调起；开手机网站支付时让位 Wap
         if (isAlipayClient && hasJsPay && !hasWap) return Mode.JSPAY;
@@ -71,6 +73,7 @@ public final class AlipayModeResolver {
         if (hasPage) return Mode.PAGE;
         if (modes.contains("5")) return Mode.APP;
         if (modes.contains("6")) return Mode.JSAPI;
+        if (hasReceipt) return Mode.RECEIPT;
         return null;
     }
 }

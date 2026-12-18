@@ -118,6 +118,21 @@ class AlipayModeResolverTest {
     }
 
     @Test
+    @DisplayName("经营收款单兜底：只开 8 全 UA → RECEIPT；与 1/2/3/4/6 共存不夺优先级")
+    void receiptFallback() {
+        assertThat(AlipayModeResolver.resolve(UA_ALIPAY, Set.of("8"), false)).isEqualTo(Mode.RECEIPT);
+        assertThat(AlipayModeResolver.resolve(UA_MOBILE, Set.of("8"), false)).isEqualTo(Mode.RECEIPT);
+        assertThat(AlipayModeResolver.resolve(UA_PC, Set.of("8"), false)).isEqualTo(Mode.RECEIPT);
+        assertThat(AlipayModeResolver.resolve(null, Set.of("8"), false)).isEqualTo(Mode.RECEIPT);
+
+        assertThat(AlipayModeResolver.resolve(UA_PC, Set.of("1", "8"), false)).isEqualTo(Mode.PAGE);
+        assertThat(AlipayModeResolver.resolve(UA_MOBILE, Set.of("2", "8"), false)).isEqualTo(Mode.WAP);
+        assertThat(AlipayModeResolver.resolve(UA_ALIPAY, Set.of("3", "8"), false)).isEqualTo(Mode.QRCODE);
+        assertThat(AlipayModeResolver.resolve(UA_ALIPAY, Set.of("4", "8"), false)).isEqualTo(Mode.JSPAY);
+        assertThat(AlipayModeResolver.resolve(UA_PC, Set.of("6", "8"), false)).isEqualTo(Mode.JSAPI);
+    }
+
+    @Test
     @DisplayName("全部未开 → null")
     void noModeConfigured() {
         assertThat(AlipayModeResolver.resolve(UA_PC, Set.of(), false)).isNull();

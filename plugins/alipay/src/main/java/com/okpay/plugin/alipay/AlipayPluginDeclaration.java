@@ -75,7 +75,8 @@ final class AlipayPluginDeclaration {
                                         "4", "当面付JS",
                                         "5", "APP支付",
                                         "6", "JSAPI",
-                                        "7", "订单码"
+                                        "7", "订单码",
+                                        "8", "经营收款单"
                                     )).note("多选；按买家访问设备自动分配").build()),
                             Map.entry("alipay_paymode", InputField.builder().name("当面付优先").type("switch")
                                     .note("开启后电脑网站(Page)支付改用当面付扫码二维码（需已开启当面付扫码/订单码）").build()),

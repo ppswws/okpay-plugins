@@ -45,6 +45,9 @@ public class AlipayCreateHandler {
 
     private static final Logger log = LoggerFactory.getLogger(AlipayCreateHandler.class);
 
+    /** 经营收款单 trade.create 的 op_app_id / 页面 bizContext.tinyAppId（必须是小程序应用 APPID） */
+    private static final String RECEIPT_OP_APP_ID = "2021004134675067";
+
     public PageOutcome alipay(InvokeContext ctx) {
         var cfg = AlipayConfig.from(ctx);
         var mode = resolveMode(ctx, cfg);
@@ -70,6 +73,7 @@ public class AlipayCreateHandler {
         return Sdk.lockCreate(ctx, () -> switch (mode) {
             case JSPAY -> jsPay(ctx, cfg, order, order.getBuyer(), false);
             case JSAPI -> jsApi(ctx, cfg, order, order.getBuyer());
+            case RECEIPT -> jsReceipt(ctx, cfg, order, order.getBuyer());
             case QRCODE -> Precreate.execute(ctx, cfg, order);
             case WAP -> Wap.execute(ctx, cfg, order);
             case PAGE -> Page.execute(ctx, cfg, order);
@@ -146,7 +150,8 @@ public class AlipayCreateHandler {
 
     /** 当面付JS/JSAPI 且无 OAuth 身份 → 需先走 OAuth 本地页 */
     private static boolean needsOAuth(AlipayModeResolver.Mode mode, OrderSnapshot order) {
-        return (mode == AlipayModeResolver.Mode.JSPAY || mode == AlipayModeResolver.Mode.JSAPI)
+        return (mode == AlipayModeResolver.Mode.JSPAY || mode == AlipayModeResolver.Mode.JSAPI
+                || mode == AlipayModeResolver.Mode.RECEIPT)
                 && (order.getBuyer() == null || order.getBuyer().isBlank());
     }
 
@@ -257,7 +262,8 @@ public class AlipayCreateHandler {
         if (mode == AlipayModeResolver.Mode.QRCODE
                 || mode == AlipayModeResolver.Mode.JSPAY
                 || mode == AlipayModeResolver.Mode.JSPAY_RELAY
-                || mode == AlipayModeResolver.Mode.JSAPI) return;
+                || mode == AlipayModeResolver.Mode.JSAPI
+                || mode == AlipayModeResolver.Mode.RECEIPT) return;
         throw new ExpectedFailureException("该通道已配置收款账号 UID，仅支持当面付扫码/当面付JS；请在通道配置中只勾选这两种支付方式");
     }
 
@@ -562,6 +568,30 @@ public class AlipayCreateHandler {
         return c != null && c.isOauthAlipayMiniConfigured() ? c.getOauthAlipayMiniAppId() : cfg.getAppId();
     }
 
+    /** 经营收款单（方式 8）：product_code=JSAPI_PAY + 固定小程序 op_app_id + buyer_id，页面带 bizContext */
+    private static Sdk.FetchResult jsReceipt(InvokeContext ctx, AlipayConfig cfg, OrderSnapshot order,
+                                             String buyer) throws Exception {
+        if (!buyer.startsWith("2088"))
+            throw new ExpectedFailureException("支付宝网页身份类型不匹配：经营收款单需要 user_id");
+        var biz = new LinkedHashMap<String, Object>();
+        biz.put("out_trade_no", order.getTradeNo());
+        biz.put("total_amount", toYuan(order.getReal()));
+        biz.put("subject", cfg.getGoodsName());
+        applyDirectPaySettle(cfg, biz);
+        applySellerId(cfg, biz);
+        putClientIpBusinessParams(ctx, biz);
+        biz.put("product_code", "JSAPI_PAY");
+        biz.put("op_app_id", RECEIPT_OP_APP_ID);
+        biz.put("buyer_id", buyer);
+        var resp = call(ctx, "alipay.trade.create", biz,
+                cfg.extras(Map.of("notify_url", notifyUrl(cfg, order.getTradeNo()))), cfg);
+        var tradeNo = resp.text("trade_no");
+        if (tradeNo.isBlank()) return Sdk.FetchResult.of(Pages.fail("下单成功但未返回交易号"), resp);
+        var bizContext = "{\"sc\":\"tinyapp\",\"tinyAppId\":\"" + RECEIPT_OP_APP_ID + "\"}";
+        return Sdk.FetchResult.of(Pages.page("alipay_jspay", null,
+                Map.of("alipay_trade_no", tradeNo, "alipay_biz_context", bizContext)), resp);
+    }
+
     /**
      * 统一 OAuth（当面付JS/JSAPI 共用，渠道请求之前执行）：
      * <ul>
@@ -589,6 +619,18 @@ public class AlipayCreateHandler {
             return OAuthHelper.exchangeAlipayWebIdentity(ctx, cfg.getAppId(), cfg.getAppPrivateKey(),
                     isProd(cfg), cfg.getAlipayPublicKey(), webAuthCode, true,
                     buyer -> Sdk.lockCreate(ctx, () -> jsPay(ctx, cfg, order, buyer, true)));
+        }
+        if (mode == AlipayModeResolver.Mode.RECEIPT) {
+            var authCode = queryParam(ctx, "auth_code");
+            if (authCode.isBlank()) {
+                var oauthUrl = OAuthHelper.buildAlipayWebPayAuthUrl(ctx, cfg.getAppId(), isProd(cfg),
+                        returnUrl, order.getTradeNo());
+                var ua = ctx.getRequest() != null ? ctx.getRequest().getUa() : null;
+                return HttpHelper.isAlipay(ua) ? Pages.redirect(oauthUrl) : alipayQrPage(oauthUrl);
+            }
+            return OAuthHelper.exchangeAlipayWebIdentity(ctx, cfg.getAppId(), cfg.getAppPrivateKey(),
+                    isProd(cfg), cfg.getAlipayPublicKey(), authCode, false,
+                    buyer -> Sdk.lockCreate(ctx, () -> jsReceipt(ctx, cfg, order, buyer)));
         }
         // JSAPI：小程序端把 auth_code 交给收银台，SDK 选全局/通道小程序应用兑换；插件只传通道凭证。
         var authCode = queryParam(ctx, "auth_code");

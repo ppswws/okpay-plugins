@@ -51,6 +51,13 @@ class AlipayPluginDeclarationTest {
     }
 
     @Test
+    @DisplayName("支付宝支付方式声明包含经营收款单(8)")
+    void receiptOptionDeclared() {
+        var field = new AlipayPlugin().descriptor().getDeclaration().getConfig().field("biztype_alipay");
+        assertThat(field.getOptions()).containsEntry("8", "经营收款单");
+    }
+
+    @Test
     @DisplayName("指定收款账号 UID：字段注册 + 仅直连模式可见")
     void sellerIdFieldDeclaredForDirectOnly() {
         var config = new AlipayPlugin().descriptor().getDeclaration().getConfig();

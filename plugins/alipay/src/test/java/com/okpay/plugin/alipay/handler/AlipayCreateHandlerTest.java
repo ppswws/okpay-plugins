@@ -46,6 +46,7 @@ import static org.mockito.Mockito.when;
 class AlipayCreateHandlerTest {
 
     private static final String APP_ID = "2021000000000001";
+    private static final String RECEIPT_TINY_APP = "2021004134675067";
     private static KeyPair KP;
 
     @BeforeAll
@@ -1334,6 +1335,302 @@ class AlipayCreateHandlerTest {
         assertThat(page.page()).isEqualTo("alipay_qrcode");
         assertThat(page.url()).isEqualTo("https://pay.example.com/pay/cashier/T1");
         verify(cb, never()).lockOrderExt(any());
+    }
+
+    // =========================================================================
+    // 经营收款单（8）
+    // =========================================================================
+
+    private static String receiptBizContext() {
+        return "{\"sc\":\"tinyapp\",\"tinyAppId\":\"" + RECEIPT_TINY_APP + "\"}";
+    }
+
+    private static HttpHelper.HttpResponse signedTradeCreate() throws Exception {
+        return new HttpHelper.HttpResponse(200, Map.of(),
+                signedResponse("alipay_trade_create_response",
+                        "{\"code\":\"10000\",\"msg\":\"Success\",\"trade_no\":\"ALI_NO\"}"),
+                "req", 10, 1);
+    }
+
+    @Test
+    @DisplayName("经营收款单：支付宝客户端无 auth_code → 302 通道网页应用 OAuth，不写 ext")
+    void receiptAlipayRedirectsToChannelOAuth() throws Exception {
+        var cb = mock(HostCallback.class);
+        var ctx = ctx(100L, "8", UA_ALIPAY, null, false, null, cb);
+
+        var url = redirectUrl(new AlipayCreateHandler().alipay(ctx));
+
+        var decoded = URLDecoder.decode(url, StandardCharsets.UTF_8);
+        assertThat(decoded)
+                .startsWith("https://openauth.alipay.com/oauth2/publicAppAuthorize.htm?")
+                .contains("app_id=" + APP_ID)
+                .contains("scope=auth_base")
+                .contains("state=T1")
+                .contains("redirect_uri=https://pay.example.com/pay/cashier/T1");
+        verify(cb, never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("经营收款单：PC 无 auth_code → 二维码中转页（支付宝 OAuth 授权地址），不写 ext")
+    void receiptPcShowsOAuthQr() throws Exception {
+        var cb = mock(HostCallback.class);
+        var ctx = ctx(100L, "8", UA_PC, null, false, null, cb);
+
+        var page = pageOutcome(new AlipayCreateHandler().alipay(ctx));
+
+        assertThat(page.page()).isEqualTo("alipay_qrcode");
+        var decoded = URLDecoder.decode(page.url(), StandardCharsets.UTF_8);
+        assertThat(decoded)
+                .startsWith("https://openauth.alipay.com/oauth2/publicAppAuthorize.htm?")
+                .contains("app_id=" + APP_ID)
+                .contains("redirect_uri=https://pay.example.com/pay/cashier/T1");
+        verify(cb, never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("经营收款单：OAuth 回调 → trade.create(JSAPI_PAY+固定 op_app_id+buyer_id) → 页面带 bizContext")
+    void receiptOAuthCallbackCreatesJsapiPay() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+        var ctx = ctx(100L, "8", UA_ALIPAY, "auth_code=AC1", false, null, cb);
+        var reqBody = new AtomicReference<String>();
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv -> {
+                var body = inv.getArgument(2).toString();
+                if (body.contains("alipay.system.oauth.token")) {
+                    return new HttpHelper.HttpResponse(200, Map.of(),
+                            signedResponse("alipay_system_oauth_token_response",
+                                    "{\"code\":\"10000\",\"msg\":\"Success\",\"user_id\":\"2088123456789012\","
+                                            + "\"open_id\":\"OU1\",\"access_token\":\"tok\"}"),
+                            "req", 10, 1);
+                }
+                reqBody.set(body);
+                return signedTradeCreate();
+            });
+            var page = pageOutcome(new AlipayCreateHandler().alipay(ctx));
+            assertThat(page.page()).isEqualTo("alipay_jspay");
+            var data = (Map<?, ?>) page.data();
+            assertThat(data.get("alipay_trade_no")).isEqualTo("ALI_NO");
+            assertThat(data.get("alipay_biz_context")).isEqualTo(receiptBizContext());
+        }
+
+        var biz = parseBizContent(reqBody.get());
+        assertThat(biz)
+                .containsEntry("out_trade_no", "T1")
+                .containsEntry("total_amount", "1.00")
+                .containsEntry("product_code", "JSAPI_PAY")
+                .containsEntry("op_app_id", RECEIPT_TINY_APP)
+                .containsEntry("buyer_id", "2088123456789012")
+                .containsEntry("business_params", Map.of("mc_create_trade_ip", "1.2.3.4"))
+                .doesNotContainKey("buyer_open_id");
+        verify(cb).recordOAuthIdentity(any());
+        verify(cb, atLeastOnce()).lockOrderExt(any());
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("经营收款单：OAuth 只返回 open_id → 明确失败，不发 trade.create")
+    void receiptOAuthOpenIdFailsClosed() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+        var ctx = ctx(100L, "8", UA_ALIPAY, "auth_code=AC1", false, null, cb);
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv -> {
+                var body = inv.getArgument(2).toString();
+                if (body.contains("alipay.system.oauth.token")) {
+                    return new HttpHelper.HttpResponse(200, Map.of(),
+                            signedResponse("alipay_system_oauth_token_response",
+                                    "{\"code\":\"10000\",\"msg\":\"Success\","
+                                            + "\"open_id\":\"OU1\",\"access_token\":\"tok\"}"),
+                            "req", 10, 1);
+                }
+                throw new AssertionError("经营收款单 open_id 不应发起 trade.create");
+            });
+
+            assertThatThrownBy(() -> new AlipayCreateHandler().alipay(ctx))
+                    .isInstanceOf(ExpectedFailureException.class)
+                    .hasMessageContaining("需要 user_id");
+        }
+    }
+
+    @Test
+    @DisplayName("经营收款单：已有 user_id buyer → 跳过 OAuth 直接 trade.create")
+    void receiptWithExistingBuyerSkipsOAuth() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+        var ctx = ctx(100L, "8", UA_ALIPAY, null, false, "2088123456789012", cb);
+        var reqBody = new AtomicReference<String>();
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv -> {
+                var body = inv.getArgument(2).toString();
+                assertThat(body).doesNotContain("alipay.system.oauth.token");
+                reqBody.set(body);
+                return signedTradeCreate();
+            });
+            var page = pageOutcome(new AlipayCreateHandler().alipay(ctx));
+            assertThat(page.page()).isEqualTo("alipay_jspay");
+            assertThat(((Map<?, ?>) page.data()).get("alipay_biz_context"))
+                    .isEqualTo(receiptBizContext());
+        }
+
+        assertThat(parseBizContent(reqBody.get()))
+                .containsEntry("product_code", "JSAPI_PAY")
+                .containsEntry("op_app_id", RECEIPT_TINY_APP)
+                .containsEntry("buyer_id", "2088123456789012");
+        verify(cb, never()).recordOAuthIdentity(any());
+    }
+
+    @Test
+    @DisplayName("经营收款单：配置全局网页应用 → 用全局 appid 做 OAuth，不用通道应用")
+    void receiptUsesGlobalWebOAuthWhenConfigured() throws Exception {
+        var cb = mock(HostCallback.class);
+        var ctx = ctx(100L, "8", UA_ALIPAY, null, false, null, false, cb, Map.of(), true);
+
+        var url = redirectUrl(new AlipayCreateHandler().alipay(ctx));
+
+        var decoded = URLDecoder.decode(url, StandardCharsets.UTF_8);
+        assertThat(decoded)
+                .startsWith("https://openauth.alipay.com/oauth2/publicAppAuthorize.htm?")
+                .contains("app_id=WEB_APP")
+                .contains("redirect_uri=https://pay.example.com/pay/cashier/T1")
+                .contains("state=T1");
+        verify(cb, never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("经营收款单：全局网页应用 OAuth 回调 → 全局应用换身份、通道应用下单（固定 op_app_id）")
+    void receiptGlobalWebCallbackUsesChannelPay() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+        var ctx = ctx(100L, "8", UA_ALIPAY, "auth_code=AC1", false, null, false, cb, Map.of(), true);
+        var tokenBody = new AtomicReference<String>();
+        var tradeBody = new AtomicReference<String>();
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv -> {
+                var body = inv.getArgument(2).toString();
+                if (body.contains("alipay.system.oauth.token")) {
+                    tokenBody.set(body);
+                    return new HttpHelper.HttpResponse(200, Map.of(),
+                            signedResponse("alipay_system_oauth_token_response",
+                                    "{\"code\":\"10000\",\"msg\":\"Success\",\"user_id\":\"2088123456789012\","
+                                            + "\"open_id\":\"OU_WEB_1\",\"access_token\":\"tok\"}"),
+                            "req", 10, 1);
+                }
+                tradeBody.set(body);
+                return signedTradeCreate();
+            });
+            var page = pageOutcome(new AlipayCreateHandler().alipay(ctx));
+            assertThat(page.page()).isEqualTo("alipay_jspay");
+            assertThat(((Map<?, ?>) page.data()).get("alipay_biz_context"))
+                    .isEqualTo(receiptBizContext());
+        }
+
+        assertThat(tokenBody.get()).contains("app_id=WEB_APP");
+        assertThat(tradeBody.get()).contains("app_id=" + APP_ID);
+        var biz = parseBizContent(tradeBody.get());
+        assertThat(biz)
+                .containsEntry("product_code", "JSAPI_PAY")
+                .containsEntry("op_app_id", RECEIPT_TINY_APP)
+                .containsEntry("buyer_id", "2088123456789012")
+                .doesNotContainKey("buyer_open_id");
+    }
+
+    @Test
+    @DisplayName("经营收款单：全局网页应用只返回 open_id → 明确失败，不发 trade.create")
+    void receiptGlobalWebOpenIdFailsClosed() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+        var ctx = ctx(100L, "8", UA_ALIPAY, "auth_code=AC1", false, null, false, cb, Map.of(), true);
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv -> {
+                var body = inv.getArgument(2).toString();
+                if (body.contains("alipay.system.oauth.token")) {
+                    return new HttpHelper.HttpResponse(200, Map.of(),
+                            signedResponse("alipay_system_oauth_token_response",
+                                    "{\"code\":\"10000\",\"msg\":\"Success\","
+                                            + "\"open_id\":\"OU_WEB_1\",\"access_token\":\"tok\"}"),
+                            "req", 10, 1);
+                }
+                throw new AssertionError("全局网页应用 open_id 不应发起经营收款单 trade.create");
+            });
+
+            assertThatThrownBy(() -> new AlipayCreateHandler().alipay(ctx))
+                    .isInstanceOf(ExpectedFailureException.class)
+                    .hasMessageContaining("需要 user_id");
+        }
+    }
+
+    @Test
+    @DisplayName("经营收款单：仅配置全局小程序应用 → 网页 OAuth 仍用通道应用")
+    void receiptOnlyMiniGlobalKeepsChannelWebOAuth() throws Exception {
+        var cb = mock(HostCallback.class);
+        var ctx = ctx(100L, "8", UA_ALIPAY, null, true, null, cb);
+
+        var url = redirectUrl(new AlipayCreateHandler().alipay(ctx));
+
+        var decoded = URLDecoder.decode(url, StandardCharsets.UTF_8);
+        assertThat(decoded)
+                .contains("app_id=" + APP_ID)
+                .doesNotContain("app_id=MINI_APP");
+        verify(cb, never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("经营收款单：OAuth 命中买家黑名单 → 跳失败页终止，不再下单")
+    void receiptOAuthBlockedByBlacklist() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.recordOAuthIdentity(any())).thenReturn(true);
+        var ctx = ctx(100L, "8", UA_ALIPAY, "auth_code=AC1", false, null, cb);
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv ->
+                    new HttpHelper.HttpResponse(200, Map.of(),
+                            signedResponse("alipay_system_oauth_token_response",
+                                    "{\"code\":\"10000\",\"msg\":\"Success\",\"user_id\":\"2088123456789012\","
+                                            + "\"open_id\":\"OU1\",\"access_token\":\"tok\"}"),
+                            "req", 10, 1));
+            assertThat(redirectUrl(new AlipayCreateHandler().alipay(ctx)))
+                    .isEqualTo("https://pay.example.com/pay/result/T1");
+        }
+        verify(cb).recordOAuthIdentity(any());
+        verify(cb, never()).lockOrderExt(any());
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("经营收款单：配置 seller_id → trade.create 携带")
+    void receiptCarriesSellerId() throws Exception {
+        var cb = mock(HostCallback.class);
+        when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
+        var ctx = ctx(100L, "8", UA_ALIPAY, null, false, "2088000000000001", false, cb,
+                Map.of("seller_id", "2088123456789012"));
+        var reqBody = new AtomicReference<String>();
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            letRealUaChecks(mocked);
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenAnswer(inv -> {
+                reqBody.set(inv.getArgument(2));
+                return signedTradeCreate();
+            });
+            assertThat(pageOutcome(new AlipayCreateHandler().alipay(ctx)).page())
+                    .isEqualTo("alipay_jspay");
+        }
+
+        assertThat(parseBizContent(reqBody.get()))
+                .containsEntry("seller_id", "2088123456789012")
+                .containsEntry("product_code", "JSAPI_PAY")
+                .containsEntry("op_app_id", RECEIPT_TINY_APP);
     }
 
     // =========================================================================
