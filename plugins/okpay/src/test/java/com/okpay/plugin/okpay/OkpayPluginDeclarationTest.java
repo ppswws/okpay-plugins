@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OkpayPluginDeclarationTest {
 
     @Test
-    @DisplayName("descriptor 通过统一校验器，能力齐全")
+    @DisplayName("descriptor 通过统一校验器，仅保留支付能力")
     void metadataPassesValidator() {
         var plugin = new OkpayPlugin();
         var descriptor = plugin.descriptor();
@@ -19,10 +19,8 @@ class OkpayPluginDeclarationTest {
         assertThat(PluginDescriptorValidator.validate("okpay", descriptor)).isEmpty();
         assertThat(descriptor.getCapabilities().getCreateMethods())
                 .containsExactlyInAnyOrder("alipay", "wxpay", "bank");
-        assertThat(descriptor.getCapabilities().getSubmitBizTypes()).contains(BizType.T_REF);
-        assertThat(descriptor.getCapabilities().getQueryBizTypes())
-                .contains(BizType.T_PAY, BizType.T_REF);
-        assertThat(descriptor.getCapabilities().getNotifyFuncs())
-                .contains("notify", "refundnotify");
+        assertThat(descriptor.getCapabilities().getSubmitBizTypes()).isEmpty();
+        assertThat(descriptor.getCapabilities().getQueryBizTypes()).containsExactly(BizType.T_PAY);
+        assertThat(descriptor.getCapabilities().getNotifyFuncs()).containsExactly("notify");
     }
 }

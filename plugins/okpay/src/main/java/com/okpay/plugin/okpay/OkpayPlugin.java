@@ -19,9 +19,6 @@ public class OkpayPlugin extends AbstractPaymentChannel {
         onCreate("wxpay", handler::wxpay);
         onCreate("bank", handler::bank);
         onNotify("notify", handler::notify);
-        onNotify("refundnotify", handler::refundNotify);
-        onSubmit(BizType.T_REF, handler::refundSubmit);
         onQuery(BizType.T_PAY, handler::query);
-        onQuery(BizType.T_REF, handler::refundQuery);
     }
 }
