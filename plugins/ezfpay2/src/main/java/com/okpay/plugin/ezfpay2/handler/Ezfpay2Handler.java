@@ -65,25 +65,25 @@ public class Ezfpay2Handler {
                 try {
                     root = parseObject(resp.bodyAsString());
                 } catch (Exception e) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 var code = text(root.get("code"));
                 if (code.isBlank()) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 if (!"200".equals(code)) {
                     return Sdk.FetchResult.of(Pages.fail(rejectMessage(root)), resp);
                 }
                 var payUrl = payUrlOf(root.get("data"));
                 if (payUrl.isBlank()) {
-                    throw new ResultUnknownException("渠道下单成功但未返回支付地址", resp);
+                    return Sdk.FetchResult.of(Pages.fail("渠道下单成功但未返回支付地址"), resp);
                 }
                 return Sdk.FetchResult.of(Pages.redirect(payUrl), resp);
             } catch (IOException e) {
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             }
         });
     }
@@ -165,9 +165,8 @@ public class Ezfpay2Handler {
         var order = ctx.getOrder();
         var cfg = Ezfpay2Config.from(ctx);
         var params = notifyParams(ctx);
-        if (params.isEmpty() || !Ezfpay2Sign.verify(params, cfg.getSecretKey())) {
-            return Notify.fail(params.isEmpty() ? "invalid_notify_params" : "sign_error");
-        }
+        if (params.isEmpty()) return Notify.fail("invalid_notify_params");
+        if (!Ezfpay2Sign.verify(params, cfg.getSecretKey())) return Notify.fail("sign_error");
         var accessId = params.get("access_id");
         if (accessId != null && !accessId.isBlank() && !accessId.equals(cfg.getPid())) {
             return Notify.fail("merchant_mismatch");

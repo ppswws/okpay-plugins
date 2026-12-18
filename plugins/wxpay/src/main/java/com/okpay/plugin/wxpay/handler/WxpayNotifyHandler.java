@@ -1,6 +1,7 @@
 package com.okpay.plugin.wxpay.handler;
 
 import tools.jackson.databind.JsonNode;
+import com.okpay.plugin.enums.BizState;
 import com.okpay.plugin.model.*;
 import com.okpay.plugin.sdk.*;
 import com.okpay.plugin.wxpay.util.WxpayConfig;
@@ -14,7 +15,10 @@ import java.util.Map;
 /**
  * 微信支付异步通知处理器（APIv3）。
  *
- * <p>验签 + AES-GCM 解密由 {@link WechatPayV3Client#parseNotify} 完成。</p>
+ * <p>验签 + AES-GCM 解密由 {@link WechatPayV3Client#parseNotify} 完成。
+ * 终态推进（completeOrderOk/completeRefundOk/completeRefundFail）前必经官方查单确认
+ * （共享 WxpayQueryHandler）：查单未确认同终态 → 应答 query_failed 不推进，交渠道重发；
+ * S_WAIT 簿记与合单子单累计不查单。</p>
  */
 public class WxpayNotifyHandler {
 
@@ -69,14 +73,18 @@ public class WxpayNotifyHandler {
                 return ackFail("amount_mismatch");
             }
 
-            // 微信官方通知，验签通过即可推进，无需二次查单。
+            // 微信官方通知，验签通过后仍须查单确认同终态（防伪造回调入账）；
             // 已配置系统公众号（统一 OAuth 首层已存 buyer 供风控）→ 渠道 openid 不覆盖身份；
-            // 未配置 → 渠道 openid 即 buyer
-            var buyer = ctx.getConfig().isOauthWxConfigured()
-                    ? null : result.path("payer").path("openid").asString(null);
+            // 未配置 → 查单回执 buyer 优先，缺省回落渠道通知 openid
             try {
+                var confirmed = WxpayQueryHandler.queryOrder(ctx, order.getTradeNo());
+                if (confirmed.getState() != BizState.S_OK)
+                    return ackFail("query_failed");
                 Sdk.completeOrderOk(ctx, order.getTradeNo(),
-                        result.path("transaction_id").asString(null), buyer);
+                        firstNonBlank(confirmed.getApiNo(), result.path("transaction_id").asString(null)),
+                        ctx.getConfig().isOauthWxConfigured() ? null
+                                : firstNonBlank(confirmed.getBuyer(),
+                                        result.path("payer").path("openid").asString(null)));
             } catch (Exception e) {
                 return ackFail("complete_error");
             }
@@ -115,8 +123,15 @@ public class WxpayNotifyHandler {
                 // 单笔退款按渠道退款状态推进（CLOSED/ABNORMAL 终态失败，PROCESSING/未知等结果）
                 if (subs.isEmpty()) {
                     try {
-                        completeRefundByStatus(ctx, refund.getRefundNo(), refundStatus,
-                                result.path("refund_id").asString(null));
+                        if ("CLOSED".equals(refundStatus)) {
+                            // 查单确认退款关闭终态（防伪造回调）；未确认 → query_failed 不推进
+                            var confirmed = WxpayQueryHandler.queryRefund(ctx, refund.getRefundNo());
+                            if (confirmed.getState() != BizState.S_FAIL) return ackFail("query_failed");
+                            Sdk.completeRefundFail(ctx, refund.getRefundNo(), refundStatus, "退款已关闭");
+                        } else {
+                            completeRefundWaitByStatus(ctx, refund.getRefundNo(), refundStatus,
+                                    result.path("refund_id").asString(null));
+                        }
                     } catch (Exception e) {
                         return ackFail("notify_error");
                     }
@@ -127,10 +142,13 @@ public class WxpayNotifyHandler {
                 return ackOk();
             }
             if (subs.isEmpty()) {
-                // 单笔退款通知
+                // 单笔退款通知：SUCCESS → 查单确认后推进 S_OK（防伪造回调）
                 try {
+                    var confirmed = WxpayQueryHandler.queryRefund(ctx, refund.getRefundNo());
+                    if (confirmed.getState() != BizState.S_OK)
+                        return ackFail("query_failed");
                     Sdk.completeRefundOk(ctx, refund.getRefundNo(),
-                            result.path("refund_id").asString(null));
+                            firstNonBlank(confirmed.getApiNo(), result.path("refund_id").asString(null)));
                 } catch (Exception e) {
                     return ackFail("notify_error");
                 }
@@ -182,13 +200,13 @@ public class WxpayNotifyHandler {
 
     /**
      * 按渠道退款状态推进退款单（单笔退款通知复用）：SUCCESS → 成功；CLOSED（退款关闭）→ 失败；
+    /**
+     * 单笔退款通知非成功状态簿记（CLOSED 由调用方单独处理；ABNORMAL/PROCESSING/未知 → S_WAIT）：
      * ABNORMAL（退款异常，官方定义为非终态，可走异常退款）/ PROCESSING／未知 → 结果未定（S_WAIT），
      * 由查单/人工处理兜底。
      */
-    static void completeRefundByStatus(InvokeContext ctx, String refundNo, String status, String apiNo) {
+    static void completeRefundWaitByStatus(InvokeContext ctx, String refundNo, String status, String apiNo) {
         switch (status) {
-            case "SUCCESS" -> Sdk.completeRefundOk(ctx, refundNo, apiNo);
-            case "CLOSED" -> Sdk.completeRefundFail(ctx, refundNo, status, "退款已关闭");
             case "ABNORMAL" -> Sdk.completeRefundWait(ctx, refundNo, apiNo, status, "退款异常，需人工处理");
             default -> Sdk.completeRefundWait(ctx, refundNo, apiNo, status, "退款处理中");
         }
@@ -254,11 +272,16 @@ public class WxpayNotifyHandler {
                     .status(SubOrderSnapshot.STATUS_PAID).build());
             if (firstApi == null) firstApi = item.path("transaction_id").asString(null);
         }
-        // 与单笔通知一致：已配置系统公众号 → 渠道 openid 不覆盖身份
-        var buyer = ctx.getConfig().isOauthWxConfigured()
-                ? null : result.path("combine_payer_info").path("openid").asString(null);
+        // 合单通知：查单确认后推进主单终态（防伪造合单回调）
         try {
-            Sdk.completeOrderOk(ctx, order.getTradeNo(), firstApi, buyer);
+            var confirmed = WxpayQueryHandler.queryOrder(ctx, order.getTradeNo());
+            if (confirmed.getState() != BizState.S_OK)
+                return ackFail("query_failed");
+            var buyer = ctx.getConfig().isOauthWxConfigured()
+                    ? null : firstNonBlank(confirmed.getBuyer(),
+                    result.path("combine_payer_info").path("openid").asString(null));
+            Sdk.completeOrderOk(ctx, order.getTradeNo(),
+                    firstNonBlank(confirmed.getApiNo(), firstApi), buyer);
         } catch (Exception e) {
             return ackFail("complete_error");
         }
@@ -268,6 +291,11 @@ public class WxpayNotifyHandler {
     // =========================================================================
     // 内部
     // =========================================================================
+
+    private static String firstNonBlank(String... values) {
+        for (var v : values) if (v != null && !v.isBlank()) return v;
+        return null;
+    }
 
     private String getNotifyBody(InvokeContext ctx) {
         if (ctx.getRequest() != null && ctx.getRequest().getBody() != null)

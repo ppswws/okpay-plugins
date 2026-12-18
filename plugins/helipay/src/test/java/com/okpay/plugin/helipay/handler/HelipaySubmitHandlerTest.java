@@ -259,12 +259,12 @@ class HelipaySubmitHandlerTest {
         var missing = transferCtx("ABC", "6222021234567890", "张三", null, null);
         var missingResult = new HelipaySubmitHandler().handle(missing, req(BizType.T_XFER));
         assertThat(missingResult.getState()).isEqualTo(BizState.S_WAIT);
-        assertThat(missingResult.getMsg()).contains("未知打款账户类型");
+        assertThat(missingResult.getMsg()).contains("未知代付账户类型");
 
         var unknown = transferCtx("ABC", "6222021234567890", "张三", null, "corp");
         var unknownResult = new HelipaySubmitHandler().handle(unknown, req(BizType.T_XFER));
         assertThat(unknownResult.getState()).isEqualTo(BizState.S_WAIT);
-        assertThat(unknownResult.getMsg()).contains("未知打款账户类型");
+        assertThat(unknownResult.getMsg()).contains("未知代付账户类型");
     }
 
     private InvokeContext transferCtx(String bankCode, String cardNo, String cardName, String cnapsNo,

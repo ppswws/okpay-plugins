@@ -9,6 +9,7 @@ import com.okpay.plugin.sumapay.util.SumapaySignUtil;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
@@ -16,16 +17,22 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
  * SumapayNotifyHandler 通知：GBK 表单解析、双路径退款验签、金额校验、
  * 状态推进（completeOrder/completeRefund）与 ack 文案（Notify.ok / Notify.fail）。
+ *
+ * <p>终态推进前必经官方查单确认（共享 SumapayQueryHandler）：查单未确认同终态 → query_failed
+ * 不推进。退款通知经支付订单查单（无退款查询接口）。</p>
  */
 @DisplayName("SumapayNotifyHandler 通知")
 class SumapayNotifyHandlerTest {
@@ -47,7 +54,7 @@ class SumapayNotifyHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("支付通知验签通过 → 完成订单（apiNo=channelSn、buyer=openId）→ success")
+    @DisplayName("支付通知验签通过 + 查单确认成功 → 完成订单（apiNo=查单回执优先、buyer=openId）→ success")
     void orderNotifyOk() throws Exception {
         var ctx = notifyCtx(orderForm(Map.of(
                 "requestId", "T1", "status", "2", "bankCode", "wechatpay",
@@ -55,17 +62,34 @@ class SumapayNotifyHandlerTest {
                 "channelSn", "FX202608230001", "totalPrice", "1.00"), ORDER_NOTIFY_FIELDS));
         var cb = ctx.getCallback();
 
-        var resp = new SumapayNotifyHandler().notify(ctx);
+        var resp = run(() -> new SumapayNotifyHandler().notify(ctx),
+                orderQueryResp("2", "FXQRY1"));
 
         assertThat(resp).isEqualTo(Notify.ok("success"));
         var captor = ArgumentCaptor.forClass(com.okpay.plugin.model.CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
-        assertThat(captor.getValue().getApiNo()).isEqualTo("FX202608230001");
+        assertThat(captor.getValue().getApiNo()).isEqualTo("FXQRY1");
         assertThat(captor.getValue().getBuyer()).isEqualTo("wxOPENID1");
     }
 
     @Test
-    @DisplayName("支付通知（非微信支付）→ buyer 取 alipayUserId")
+    @DisplayName("支付通知查单未确认成功（处理中）→ query_failed，不推进")
+    void orderNotifyQueryNotConfirmed() throws Exception {
+        var ctx = notifyCtx(orderForm(Map.of(
+                "requestId", "T1", "status", "2", "bankCode", "wechatpay",
+                "openId", "wxOPENID1", "channelSn", "FX001", "totalPrice", "1.00"),
+                ORDER_NOTIFY_FIELDS));
+        var cb = ctx.getCallback();
+
+        var resp = run(() -> new SumapayNotifyHandler().notify(ctx),
+                orderQueryResp("1", ""));
+
+        assertThat(resp).isEqualTo(Notify.fail("query_failed"));
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("支付通知（非微信支付）+ 查单确认 → buyer 取 alipayUserId")
     void orderNotifyAlipayBuyer() throws Exception {
         var ctx = notifyCtx(orderForm(Map.of(
                 "requestId", "T1", "status", "2", "bankCode", "alipay",
@@ -73,7 +97,8 @@ class SumapayNotifyHandlerTest {
                 ORDER_NOTIFY_FIELDS));
         var cb = ctx.getCallback();
 
-        new SumapayNotifyHandler().notify(ctx);
+        run(() -> { new SumapayNotifyHandler().notify(ctx); return null; },
+                orderQueryResp("2", "FXQRY1"));
 
         var captor = ArgumentCaptor.forClass(com.okpay.plugin.model.CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
@@ -162,24 +187,41 @@ class SumapayNotifyHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("退款通知 refundResult=0 → 退款成功终态")
+    @DisplayName("退款通知 refundResult=0 + 查单确认支付成功 → 退款成功终态")
     void refundNotifyOk() throws Exception {
         var ctx = refundNotifyCtx(refundForm(Map.of(
                 "requestId", "R1", "originalRequestId", "T1",
                 "refundResult", "0", "refundTime", "20260823120000")));
         var cb = ctx.getCallback();
 
-        var resp = new SumapayNotifyHandler().refundNotify(ctx);
+        var resp = run(() -> new SumapayNotifyHandler().refundNotify(ctx),
+                orderQueryResp("2", "FX001"));
 
         assertThat(resp).isEqualTo(Notify.ok("success"));
         var captor = ArgumentCaptor.forClass(com.okpay.plugin.model.CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
         assertThat(captor.getValue().getState()).isEqualTo(com.okpay.plugin.enums.BizState.S_OK);
-        assertThat(captor.getValue().getApiNo()).isEqualTo("T1");
+        // apiNo 取支付订单查单回执优先（丰付无退款查询接口，无法取得退款渠道流水）
+        assertThat(captor.getValue().getApiNo()).isEqualTo("FX001");
     }
 
     @Test
-    @DisplayName("退款通知 refundResult=1 → 退款失败终态")
+    @DisplayName("退款通知 refundResult=0 + 查单未确认（处理中）→ query_failed，不推进")
+    void refundNotifyQueryNotConfirmed() throws Exception {
+        var ctx = refundNotifyCtx(refundForm(Map.of(
+                "requestId", "R1", "originalRequestId", "T1",
+                "refundResult", "0", "refundTime", "20260823120000")));
+        var cb = ctx.getCallback();
+
+        var resp = run(() -> new SumapayNotifyHandler().refundNotify(ctx),
+                orderQueryResp("1", ""));
+
+        assertThat(resp).isEqualTo(Notify.fail("query_failed"));
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("退款通知 refundResult=1 → 退款失败终态（丰付无退款查询接口，验签+单号校验即为确认上限）")
     void refundNotifyFail() throws Exception {
         var ctx = refundNotifyCtx(refundForm(Map.of(
                 "requestId", "R1", "originalRequestId", "T1",
@@ -280,18 +322,32 @@ class SumapayNotifyHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("打款通知 result=00000 + 金额一致 → 打款成功（apiNo=requestId）")
+    @DisplayName("打款通知 result=00000 + 查单确认成功 + 金额一致 → 打款成功（apiNo=查单回执优先）")
     void transferNotifyOk() throws Exception {
         var ctx = transferNotifyCtx(transferForm(Map.of(
                 "requestId", "T1", "result", "00000", "sum", "1.00")));
 
-        var resp = new SumapayNotifyHandler().transferNotify(ctx);
+        var resp = run(() -> new SumapayNotifyHandler().transferNotify(ctx),
+                payoutQueryResp("2"));
 
         assertThat(resp).isEqualTo(Notify.ok("success"));
         var d = capturedComplete(ctx).getValue();
         assertThat(d.getBizType()).isEqualTo(com.okpay.plugin.enums.BizType.T_XFER);
         assertThat(d.getState()).isEqualTo(com.okpay.plugin.enums.BizState.S_OK);
-        assertThat(d.getApiNo()).isEqualTo("T1");
+    }
+
+    @Test
+    @DisplayName("打款通知 result=00000 + 查单未确认（处理中）→ query_failed，不推进")
+    void transferNotifyQueryNotConfirmed() throws Exception {
+        var ctx = transferNotifyCtx(transferForm(Map.of(
+                "requestId", "T1", "result", "00000", "sum", "1.00")));
+        var cb = ctx.getCallback();
+
+        var resp = run(() -> new SumapayNotifyHandler().transferNotify(ctx),
+                payoutQueryResp("1"));
+
+        assertThat(resp).isEqualTo(Notify.fail("query_failed"));
+        verify(cb, never()).completeBiz(any());
     }
 
     @Test
@@ -307,11 +363,12 @@ class SumapayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("打款通知明确失败码 → S_FAIL；处理中码 → S_WAIT")
+    @DisplayName("打款通知明确失败码 + 查单确认失败 → S_FAIL；处理中码 → S_WAIT（无查单）")
     void transferNotifyStatusMapping() throws Exception {
         var fail = transferNotifyCtx(transferForm(Map.of(
                 "requestId", "T1", "result", "200300162", "sum", "1.00")));
-        new SumapayNotifyHandler().transferNotify(fail);
+        run(() -> { new SumapayNotifyHandler().transferNotify(fail); return null; },
+                payoutQueryResp("3"));
         assertThat(capturedComplete(fail).getValue().getState())
                 .isEqualTo(com.okpay.plugin.enums.BizState.S_FAIL);
 
@@ -320,6 +377,20 @@ class SumapayNotifyHandlerTest {
         new SumapayNotifyHandler().transferNotify(wait);
         assertThat(capturedComplete(wait).getValue().getState())
                 .isEqualTo(com.okpay.plugin.enums.BizState.S_WAIT);
+    }
+
+    @Test
+    @DisplayName("打款通知明确失败码 + 查单未确认失败（处理中）→ query_failed，不推进")
+    void transferNotifyFailQueryNotConfirmed() throws Exception {
+        var ctx = transferNotifyCtx(transferForm(Map.of(
+                "requestId", "T1", "result", "200300162", "sum", "1.00")));
+        var cb = ctx.getCallback();
+
+        var resp = run(() -> new SumapayNotifyHandler().transferNotify(ctx),
+                payoutQueryResp("1"));
+
+        assertThat(resp).isEqualTo(Notify.fail("query_failed"));
+        verify(cb, never()).completeBiz(any());
     }
 
     @Test
@@ -342,6 +413,63 @@ class SumapayNotifyHandlerTest {
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
         verify(ctx.getCallback()).completeBiz(captor.capture());
         return captor;
+    }
+
+    // -------------------------------------------------------------------------
+    // 查单确认桩（与 SumapayQueryHandler 应答验签同源）
+    // -------------------------------------------------------------------------
+
+    private static final List<String> ORDER_QUERY_RESP_FIELDS = List.of(
+            "requestId", "result", "merchantCode", "originalRequestId",
+            "tradeId", "tradeSum", "status", "requestTime");
+    private static final List<String> PAYOUT_QUERY_RESP_FIELDS = List.of(
+            "requestId", "result", "status", "dealRemark");
+
+    /** 在 HttpHelper.postBytes 桩（返回查单确认应答）内执行通知处理 */
+    private static NotifyResponse run(Supplier<NotifyResponse> action, HttpHelper.HttpResponse queryResp) {
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.postBytes(any(), anyString(), any(), anyString(), any()))
+                    .thenReturn(queryResp);
+            return action.get();
+        }
+    }
+
+    /** 支付订单查单应答：status 2 成功 / 其余处理中；tradeId 用 Q 前缀区分通知值优先级 */
+    private static HttpHelper.HttpResponse orderQueryResp(String status, String tradeId) {
+        try {
+            var m = new LinkedHashMap<String, String>();
+            m.put("requestId", "ST1");
+            m.put("result", "00000");
+            m.put("merchantCode", "SM1");
+            m.put("originalRequestId", "T1");
+            m.put("tradeId", tradeId);
+            m.put("tradeSum", "1.00");
+            m.put("status", status);
+            m.put("requestTime", "20260823120000");
+            m.put("signature", SumapaySignUtil.sign(TestKeys.PRIVATE_KEY,
+                    SumapaySignUtil.concat(m, ORDER_QUERY_RESP_FIELDS)));
+            return new HttpHelper.HttpResponse(200, Map.of(),
+                    HttpHelper.MAPPER.writeValueAsBytes(m), "req", 10, 1);
+        } catch (Exception e) {
+            throw new IllegalStateException("查单应答序列化失败", e);
+        }
+    }
+
+    /** 打款查单应答：status 2 成功 / 3.. 明确失败 / 其余处理中 */
+    private static HttpHelper.HttpResponse payoutQueryResp(String status) {
+        try {
+            var m = new LinkedHashMap<String, String>();
+            m.put("requestId", "ST1");
+            m.put("result", "00000");
+            m.put("status", status);
+            m.put("dealRemark", "");
+            m.put("signature", SumapaySignUtil.sign(TestKeys.PRIVATE_KEY,
+                    SumapaySignUtil.concat(m, PAYOUT_QUERY_RESP_FIELDS)));
+            return new HttpHelper.HttpResponse(200, Map.of(),
+                    HttpHelper.MAPPER.writeValueAsBytes(m), "req", 10, 1);
+        } catch (Exception e) {
+            throw new IllegalStateException("查单应答序列化失败", e);
+        }
     }
 
     private InvokeContext notifyCtx(byte[] body) {

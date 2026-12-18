@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -27,10 +28,12 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -132,15 +135,36 @@ class AlipayCombineNotifyHandlerTest {
                 + ",\"total_amount\":\"150.00\"}";
     }
 
+    /** 构造带响应签名的支付宝响应 body */
+    private static byte[] signedResponseWith(java.security.PrivateKey key, String nodeName, String nodeJson) throws Exception {
+        var sign = RsaKeys.sign(nodeJson, key);
+        return ("{\"" + nodeName + "\":" + nodeJson + ",\"sign\":\"" + sign + "\"}")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
     @Test
     @DisplayName("FINISHED + 子单全 SUCCESS 且一一对应 → 逐子单已付 + 主单完成")
     void allFinishedCompletes() throws Exception {
         var ctx = notifyCtx(signedForm(mergeParams("FINISHED",
                 "[" + result(subNo(1), "TX1", "SUCCESS") + "," + result(subNo(2), "TX2", "SUCCESS") + "]")));
         var cb = ctx.getCallback();
-        when(cb.getSubOrders(any())).thenReturn(subs(15000));
+        // 第一次 getSubOrders（通知循环）返回真实子单；第二次（queryOrder 内）返回空，走单笔查询路径
+        when(cb.getSubOrders(any())).thenReturn(subs(15000), List.of());
 
-        var resp = new AlipayNotifyHandler().payNotify(ctx);
+        // handleMergeNotify 完成子单累计后调 queryOrder 确认终态（HttpHelper.post stub 供查单应答）
+        var queryBody = signedResponseWith(KP.getPrivate(), "alipay_trade_query_response",
+                "{\"code\":\"10000\",\"msg\":\"Success\","
+                        + "\"out_trade_no\":\"" + TRADE_NO + "\","
+                        + "\"trade_no\":\"TX1\","
+                        + "\"trade_status\":\"TRADE_SUCCESS\","
+                        + "\"buyer_user_id\":\"BUYER1\","
+                        + "\"total_amount\":\"300.00\"}");
+        NotifyResponse resp;
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
+                    .thenAnswer(inv -> new HttpHelper.HttpResponse(200, Map.of(), queryBody, "req", 10, 1));
+            resp = new AlipayNotifyHandler().payNotify(ctx);
+        }
 
         assertThat(bodyOf(resp)).isEqualTo("success");
         var updates = ArgumentCaptor.forClass(UpdateSubOrderRequest.class);

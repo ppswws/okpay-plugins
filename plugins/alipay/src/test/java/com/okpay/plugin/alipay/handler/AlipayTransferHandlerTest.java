@@ -263,13 +263,13 @@ class AlipayTransferHandlerTest {
         var missingResult = new AlipaySubmitHandler().handle(missing,
                 BizRequest.builder().bizType(BizType.T_XFER).bizNo(XFER_NO).build());
         assertThat(missingResult.getState()).isEqualTo(BizState.S_WAIT);
-        assertThat(missingResult.getMsg()).contains("未知打款账户类型");
+        assertThat(missingResult.getMsg()).contains("未知代付账户类型");
 
         var unknown = ctx(transfer("bank", "corp"), null);
         var unknownResult = new AlipaySubmitHandler().handle(unknown,
                 BizRequest.builder().bizType(BizType.T_XFER).bizNo(XFER_NO).build());
         assertThat(unknownResult.getState()).isEqualTo(BizState.S_WAIT);
-        assertThat(unknownResult.getMsg()).contains("未知打款账户类型");
+        assertThat(unknownResult.getMsg()).contains("未知代付账户类型");
     }
 
     @Test

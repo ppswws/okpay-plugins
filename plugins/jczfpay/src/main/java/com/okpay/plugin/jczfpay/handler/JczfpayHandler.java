@@ -61,25 +61,25 @@ public class JczfpayHandler {
                 try {
                     root = JczfpaySign.parseObject(resp.bodyAsString());
                 } catch (Exception e) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 var code = JczfpaySign.phpText(root.get("code"));
                 if (code.isBlank()) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 if (!"1".equals(code)) {
                     return Sdk.FetchResult.of(Pages.fail(rejectMessage(root)), resp);
                 }
                 var payUrl = JczfpaySign.phpText(asMap(root.get("data")).get("payurl"));
                 if (payUrl.isBlank()) {
-                    throw new ResultUnknownException("渠道下单成功但未返回支付地址", resp);
+                    return Sdk.FetchResult.of(Pages.fail("渠道下单成功但未返回支付地址"), resp);
                 }
                 return Sdk.FetchResult.of(Pages.redirect(payUrl), resp);
             } catch (IOException e) {
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             }
         });
     }
@@ -150,9 +150,8 @@ public class JczfpayHandler {
         var order = ctx.getOrder();
         var cfg = JczfpayConfig.from(ctx);
         var params = notifyParams(ctx);
-        if (params.isEmpty() || !JczfpaySign.verify(params, cfg.getSecretKey())) {
-            return Notify.fail(params.isEmpty() ? "invalid_notify_params" : "sign_error");
-        }
+        if (params.isEmpty()) return Notify.fail("invalid_notify_params");
+        if (!JczfpaySign.verify(params, cfg.getSecretKey())) return Notify.fail("sign_error");
         if (!"1".equals(params.get("status"))) return Notify.fail("status_invalid");
         if (!order.getTradeNo().equals(params.get("orderno"))) return Notify.fail("order_mismatch");
 

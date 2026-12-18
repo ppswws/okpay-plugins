@@ -256,7 +256,7 @@ class AlipayCreateHandlerTest {
     }
 
     @Test
-    @DisplayName("渠道 HTTP 层失败（502 nginx 错误页）：结果未知，抛 ResultUnknownException（宿主 S_WAIT）")
+    @DisplayName("渠道 HTTP 层失败（502 nginx 错误页）：响应不可解析 → PageOutcome.Failed（建单 fail-closed）")
     void channelHttpFailureThrowsResultUnknown() throws Exception {
         var cb = mock(HostCallback.class);
         when(cb.lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
@@ -270,10 +270,9 @@ class AlipayCreateHandlerTest {
                             "<html><head><title>502 Bad Gateway</title></head><body></body></html>"
                                     .getBytes(StandardCharsets.UTF_8),
                             "req", 10, 1));
-            // 渠道挂是渠道问题：不得构造明确拒绝（否则订单被关成失败）
-            assertThatThrownBy(() -> new AlipayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("502");
+            // create fail-closed：渠道不可解析响应 → PageOutcome.Failed（宿主 S_FAIL，建单路径渠道未受理）
+            var outcome = new AlipayCreateHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 

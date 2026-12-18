@@ -837,7 +837,7 @@ public class AlipayComplainCore {
         if (replies == null || !replies.isArray()) return List.of();
         var list = new ArrayList<ComplaintRecord.MessageRecord>();
         for (var r : replies) {
-            var replyRole = r.path("replier_role").asString(null);
+            var replyRole = r.path("replier_role").asString("");
             var role = switch (replyRole) {
                 case "USER" -> ComplaintRecord.MessageRecord.ROLE_USER;
                 case "MERCHANT" -> ComplaintRecord.MessageRecord.ROLE_MERCHANT;

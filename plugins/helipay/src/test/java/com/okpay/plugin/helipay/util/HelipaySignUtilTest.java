@@ -83,7 +83,7 @@ class HelipaySignUtilTest {
     // =========================================================================
 
     @Test
-    @DisplayName("响应验签：sign 缺失按生产实现放行，sign 错误拒绝，sign 正确通过")
+    @DisplayName("响应验签：sign 缺失按 fail-closed 拒绝，sign 错误拒绝，sign 正确通过")
     void verifyResponseSemantics() {
         var params = new LinkedHashMap<String, String>();
         params.put("rt1_bizType", "AppPayQuery");
@@ -95,7 +95,7 @@ class HelipaySignUtilTest {
         params.put("rt8_orderAmount", "1.00");
         params.put("rt9_currency", "CNY");
 
-        assertThat(HelipaySignUtil.verifyResponse(params, "KEY")).isTrue(); // 无 sign 放行
+        assertThat(HelipaySignUtil.verifyResponse(params, "KEY")).isFalse(); // 无 sign 拒绝（fail-closed）
 
         params.put("sign", "bogus");
         assertThat(HelipaySignUtil.verifyResponse(params, "KEY")).isFalse();

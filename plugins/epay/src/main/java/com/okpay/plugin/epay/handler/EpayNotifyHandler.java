@@ -21,8 +21,8 @@ public class EpayNotifyHandler {
         var order = ctx.getOrder();
         var cfg = EpayConfig.from(ctx);
         var params = parseNotifyParams(ctx);
-        if (params.isEmpty() || !EpaySignUtil.verify(params, cfg.getAppkey()))
-            return Notify.fail(params.isEmpty() ? "invalid_notify_params" : "sign_error");
+        if (params.isEmpty()) return Notify.fail("invalid_notify_params");
+        if (!EpaySignUtil.verify(params, cfg.getAppkey())) return Notify.fail("sign_error");
         if (!"TRADE_SUCCESS".equals(params.get("trade_status")))
             return Notify.fail("trade_status_invalid");
         if (!order.getTradeNo().equals(params.get("out_trade_no")))

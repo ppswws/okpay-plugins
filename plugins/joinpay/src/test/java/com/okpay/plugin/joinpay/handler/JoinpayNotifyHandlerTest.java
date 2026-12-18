@@ -20,14 +20,21 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
+
+import org.mockito.MockedStatic;
+
+import java.nio.charset.StandardCharsets;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -36,6 +43,9 @@ import static org.mockito.Mockito.verify;
  * 验签失败/参数缺失 → 拒绝且不推进；成功语义严格按文档（支付 r6_Status=100、退款 ra_Status=100/101、
  * 打款 status=205/204/208/214）；金额/单号不匹配按语义应答。未知单号由宿主拦截（实体缺失即 404，
  * 不进插件），本层不做判空。
+ *
+ * <p>终态推进前必经官方查单确认（共享 JoinpayQueryHandler）：查单未确认同终态 → query_failed
+ * 不推进；查单回执的 apiNo/buyer 优先于通知报文取值。</p>
  *
  * <p>支付通知为 GET（参数在 query，需 URL 解码后验签）；退款/打款通知为 JSON body。</p>
  */
@@ -51,12 +61,13 @@ class JoinpayNotifyHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("支付通知 r6_Status=100 验签通过 → 订单完成推进 + success（apiNo=r7_TrxNo、buyer=rd_OpenId）")
+    @DisplayName("支付通知 r6_Status=100 验签通过 + 查单确认成功 → 订单完成推进 + success（apiNo/buyer 取查单回执优先）")
     void payNotifySuccess() {
         var cb = mock(HostCallback.class);
 
-        var resp = new JoinpayNotifyHandler().payNotify(
-                ctx(cb, null, orderQuery(orderNotify("100", "1.00", "T1")), "T1", 100L, null, null, null));
+        var resp = run(() -> new JoinpayNotifyHandler().payNotify(
+                ctx(cb, null, orderQuery(orderNotify("100", "1.00", "T1")), "T1", 100L, null, null, null)),
+                orderQueryResp("100"));
 
         assertAckOk(resp, "success");
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
@@ -65,8 +76,21 @@ class JoinpayNotifyHandlerTest {
         assertThat(req.getBizType()).isEqualTo(BizType.T_PAY);
         assertThat(req.getBizNo()).isEqualTo("T1");
         assertThat(req.getState()).isEqualTo(BizState.S_OK);
-        assertThat(req.getApiNo()).isEqualTo("TRX1");
-        assertThat(req.getBuyer()).isEqualTo("OPENID1");
+        assertThat(req.getApiNo()).isEqualTo("QTRX1");
+        assertThat(req.getBuyer()).isEqualTo("QOPENID1");
+    }
+
+    @Test
+    @DisplayName("支付通知查单未确认成功（ra_Status=102 处理中）→ query_failed，不推进")
+    void payNotifyQueryNotConfirmed() {
+        var cb = mock(HostCallback.class);
+
+        var resp = run(() -> new JoinpayNotifyHandler().payNotify(
+                ctx(cb, null, orderQuery(orderNotify("100", "1.00", "T1")), "T1", 100L, null, null, null)),
+                orderQueryResp("102"));
+
+        assertAckFail(resp, "query_failed");
+        verify(cb, never()).completeBiz(any());
     }
 
     @Test
@@ -123,8 +147,9 @@ class JoinpayNotifyHandlerTest {
         var cb = mock(HostCallback.class);
         doThrow(new RuntimeException("db down")).when(cb).completeBiz(any());
 
-        var resp = new JoinpayNotifyHandler().payNotify(
-                ctx(cb, null, orderQuery(orderNotify("100", "1.00", "T1")), "T1", 100L, null, null, null));
+        var resp = run(() -> new JoinpayNotifyHandler().payNotify(
+                ctx(cb, null, orderQuery(orderNotify("100", "1.00", "T1")), "T1", 100L, null, null, null)),
+                orderQueryResp("100"));
 
         assertAckFail(resp, "fail");
     }
@@ -134,12 +159,13 @@ class JoinpayNotifyHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("退款通知 ra_Status=100 → 退款完成推进 + success（apiNo=r5_RefundTrxNo）")
+    @DisplayName("退款通知 ra_Status=100 + 查单确认成功 → 退款完成推进 + success（apiNo=查单回执优先）")
     void refundNotifySuccess() {
         var cb = mock(HostCallback.class);
 
-        var resp = new JoinpayNotifyHandler().refundNotify(
-                ctx(cb, json(refundNotify("100", "1.00", "R1")), null, null, 0L, "R1", 100L, null));
+        var resp = run(() -> new JoinpayNotifyHandler().refundNotify(
+                ctx(cb, json(refundNotify("100", "1.00", "R1")), null, null, 0L, "R1", 100L, null)),
+                refundQueryResp("100"));
 
         assertAckOk(resp, "success");
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
@@ -147,25 +173,52 @@ class JoinpayNotifyHandlerTest {
         assertThat(captor.getValue().getBizType()).isEqualTo(BizType.T_REF);
         assertThat(captor.getValue().getBizNo()).isEqualTo("R1");
         assertThat(captor.getValue().getState()).isEqualTo(BizState.S_OK);
-        assertThat(captor.getValue().getApiNo()).isEqualTo("RTRX1");
+        assertThat(captor.getValue().getApiNo()).isEqualTo("QRTRX1");
     }
 
     @Test
-    @DisplayName("退款通知 ra_Status=101 → 退款失败推进 + status=101 应答")
+    @DisplayName("退款通知 ra_Status=100 + 查单未确认成功（处理中）→ query_failed，不推进")
+    void refundNotifyQueryNotConfirmed() {
+        var cb = mock(HostCallback.class);
+
+        var resp = run(() -> new JoinpayNotifyHandler().refundNotify(
+                ctx(cb, json(refundNotify("100", "1.00", "R1")), null, null, 0L, "R1", 100L, null)),
+                refundQueryResp("102"));
+
+        assertAckFail(resp, "query_failed");
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("退款通知 ra_Status=101 + 查单确认失败 → 退款失败推进 + 应答 success（终态不触发渠道重推）")
     void refundNotifyFail() {
         var cb = mock(HostCallback.class);
 
-        var resp = new JoinpayNotifyHandler().refundNotify(
-                ctx(cb, json(refundNotify("101", "1.00", "R1")), null, null, 0L, "R1", 100L, null));
+        var resp = run(() -> new JoinpayNotifyHandler().refundNotify(
+                ctx(cb, json(refundNotify("101", "1.00", "R1")), null, null, 0L, "R1", 100L, null)),
+                refundQueryResp("101"));
 
-        assertAckFail(resp, "status=101");
+        assertAckOk(resp, "success");
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
         assertThat(captor.getValue().getState()).isEqualTo(BizState.S_FAIL);
     }
 
     @Test
-    @DisplayName("退款通知 ra_Status=102（处理中）→ 退款处理中推进")
+    @DisplayName("退款通知 ra_Status=101 + 查单未确认失败（处理中）→ query_failed，不推进")
+    void refundNotifyFailQueryNotConfirmed() {
+        var cb = mock(HostCallback.class);
+
+        var resp = run(() -> new JoinpayNotifyHandler().refundNotify(
+                ctx(cb, json(refundNotify("101", "1.00", "R1")), null, null, 0L, "R1", 100L, null)),
+                refundQueryResp("102"));
+
+        assertAckFail(resp, "query_failed");
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("退款通知 ra_Status=102（处理中）→ 退款处理中推进（无查单）")
     void refundNotifyIng() {
         var cb = mock(HostCallback.class);
 
@@ -214,20 +267,21 @@ class JoinpayNotifyHandlerTest {
      * 改由正/负例测试锁定字段序：按 REFUND_NOTIFY_FIELDS 签名必须通过，按文档旧序/查询应答序签名必须拒绝。
      */
     @Test
-    @DisplayName("退款通知真实报文（2026-10-16 生产截获）→ 按实际报文序验签通过 + success 推进")
+    @DisplayName("退款通知真实报文（2026-10-16 生产截获）→ 按实际报文序验签通过 + 查单确认后 success 推进")
     void refundNotifyRealCaptureVerifies() {
         var m = new LinkedHashMap<>(realCapture());
         m.put("hmac", JoinpaySignUtil.sign(m, JoinpayNotifyHandler.REFUND_NOTIFY_FIELDS, KEY));
 
         var cb = mock(HostCallback.class);
-        var resp = new JoinpayNotifyHandler().refundNotify(
-                ctx(cb, json(m), null, null, 0L, REAL_REFUND_NO, 100L, null));
+        var resp = run(() -> new JoinpayNotifyHandler().refundNotify(
+                ctx(cb, json(m), null, null, 0L, REAL_REFUND_NO, 100L, null)),
+                refundQueryResp("100"));
 
         assertAckOk(resp, "success");
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
         assertThat(captor.getValue().getState()).isEqualTo(BizState.S_OK);
-        assertThat(captor.getValue().getApiNo()).isEqualTo("100626101697673109");
+        assertThat(captor.getValue().getApiNo()).isEqualTo("QRTRX1");
     }
 
     @Test
@@ -287,12 +341,13 @@ class JoinpayNotifyHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("打款通知 status=205 验签通过 → 打款完成推进 + success（apiNo=platformSerialNo）")
+    @DisplayName("打款通知 status=205 验签通过 + 查单确认成功 → 打款完成推进 + success（apiNo=查单回执优先）")
     void transferNotifySuccess() {
         var cb = mock(HostCallback.class);
 
-        var resp = new JoinpayNotifyHandler().transferNotify(
-                ctx(cb, json(transferNotify("205", "T1")), null, null, 0L, null, null, "T1"));
+        var resp = run(() -> new JoinpayNotifyHandler().transferNotify(
+                ctx(cb, json(transferNotify("205", "T1")), null, null, 0L, null, null, "T1")),
+                transferQueryResp("205"));
 
         assertAckOk(resp, "success");
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
@@ -300,22 +355,49 @@ class JoinpayNotifyHandlerTest {
         assertThat(captor.getValue().getBizType()).isEqualTo(BizType.T_XFER);
         assertThat(captor.getValue().getBizNo()).isEqualTo("T1");
         assertThat(captor.getValue().getState()).isEqualTo(BizState.S_OK);
-        assertThat(captor.getValue().getApiNo()).isEqualTo("PSN1");
+        assertThat(captor.getValue().getApiNo()).isEqualTo("QPSN1");
     }
 
     @Test
-    @DisplayName("打款通知 status=204 → 打款失败推进（code=errorCode）+ status=204 应答")
+    @DisplayName("打款通知 status=205 + 查单未确认成功（处理中）→ query_failed，不推进")
+    void transferNotifyQueryNotConfirmed() {
+        var cb = mock(HostCallback.class);
+
+        var resp = run(() -> new JoinpayNotifyHandler().transferNotify(
+                ctx(cb, json(transferNotify("205", "T1")), null, null, 0L, null, null, "T1")),
+                transferQueryResp("202"));
+
+        assertAckFail(resp, "query_failed");
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("打款通知 status=204 + 查单确认失败 → 打款失败推进（code=errorCode）+ 应答 success（终态不触发渠道重推）")
     void transferNotifyFail() {
         var cb = mock(HostCallback.class);
 
-        var resp = new JoinpayNotifyHandler().transferNotify(
-                ctx(cb, json(transferNotify("204", "T1", "300002014", "订单记录不存在")), null, null, 0L, null, null, "T1"));
+        var resp = run(() -> new JoinpayNotifyHandler().transferNotify(
+                ctx(cb, json(transferNotify("204", "T1", "300002014", "订单记录不存在")), null, null, 0L, null, null, "T1")),
+                transferQueryResp("204"));
 
-        assertAckFail(resp, "status=204");
+        assertAckOk(resp, "success");
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
         assertThat(captor.getValue().getState()).isEqualTo(BizState.S_FAIL);
         assertThat(captor.getValue().getCode()).isEqualTo("300002014");
+    }
+
+    @Test
+    @DisplayName("打款通知 status=204 + 查单未确认失败（处理中）→ query_failed，不推进")
+    void transferNotifyFailQueryNotConfirmed() {
+        var cb = mock(HostCallback.class);
+
+        var resp = run(() -> new JoinpayNotifyHandler().transferNotify(
+                ctx(cb, json(transferNotify("204", "T1", "300002014", "订单记录不存在")), null, null, 0L, null, null, "T1")),
+                transferQueryResp("202"));
+
+        assertAckFail(resp, "query_failed");
+        verify(cb, never()).completeBiz(any());
     }
 
     @Test
@@ -333,7 +415,7 @@ class JoinpayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("打款通知未知状态 202（处理中）→ 打款处理中推进")
+    @DisplayName("打款通知未知状态 202（处理中）→ 打款处理中推进（无查单）")
     void transferNotifyIng() {
         var cb = mock(HostCallback.class);
 
@@ -356,7 +438,7 @@ class JoinpayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("打款通知数值型字段（status=205 数字、paidAmount=1.00）→ 按原文拼接验签通过")
+    @DisplayName("打款通知数值型字段（status=205 数字、paidAmount=1.00）→ 按原文拼接验签通过 + 查单确认后推进")
     void transferNotifyNumericFieldsVerifyByLiteral() throws Exception {
         // 渠道通知的金额/状态可能是 JSON 数值：验签须按上游原文（1.00 不能变成 1.0/1）
         var m = new LinkedHashMap<String, Object>();
@@ -375,8 +457,9 @@ class JoinpayNotifyHandlerTest {
         m.forEach((k, v) -> signData.put(k, v != null ? v.toString() : ""));
         m.put("hmac", JoinpaySignUtil.sign(signData, JoinpayNotifyHandler.TRANSFER_NOTIFY_FIELDS, KEY));
 
-        var resp = new JoinpayNotifyHandler().transferNotify(
-                ctx(mock(HostCallback.class), HttpHelper.MAPPER.writeValueAsBytes(m), null, null, 0L, null, null, "T1"));
+        var resp = run(() -> new JoinpayNotifyHandler().transferNotify(
+                ctx(mock(HostCallback.class), HttpHelper.MAPPER.writeValueAsBytes(m), null, null, 0L, null, null, "T1")),
+                transferQueryResp("205"));
 
         assertAckOk(resp, "success");
     }
@@ -458,6 +541,77 @@ class JoinpayNotifyHandlerTest {
         m.put("fee", "0.11");
         m.put("hmac", JoinpaySignUtil.sign(m, JoinpayNotifyHandler.TRANSFER_NOTIFY_FIELDS, KEY));
         return m;
+    }
+
+    // =========================================================================
+    // 内部：查单确认桩（与 JoinpayQueryHandler 同源签名应答）
+    // =========================================================================
+
+    /** 在 HttpHelper.post 桩（返回查单确认应答）内执行通知处理 */
+    private static NotifyResponse run(Supplier<NotifyResponse> action, HttpHelper.HttpResponse queryResp) {
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any())).thenReturn(queryResp);
+            return action.get();
+        }
+    }
+
+    /** 订单查单应答：ra_Status 按给定状态，apiNo/buyer 用 Q 前缀与通知值区分优先级 */
+    private static HttpHelper.HttpResponse orderQueryResp(String raStatus) {
+        var m = new LinkedHashMap<String, String>();
+        m.put("r0_Version", "2.6");
+        m.put("r1_MerchantNo", "JP1");
+        m.put("r2_OrderNo", "T1");
+        m.put("r3_Amount", "1.00");
+        m.put("r5_TrxNo", "QTRX1");
+        m.put("ra_Status", raStatus);
+        m.put("rb_Code", "100");
+        m.put("rc_CodeMsg", "");
+        m.put("rd_OpenId", "QOPENID1");
+        m.put("hmac", JoinpaySignUtil.sign(m, JoinpayQueryHandler.ORDER_QUERY_RESP_FIELDS, KEY));
+        return queryRespOf(m);
+    }
+
+    /** 退款查单应答：ra_Status 按给定状态，apiNo 用 Q 前缀与通知值区分优先级 */
+    private static HttpHelper.HttpResponse refundQueryResp(String raStatus) {
+        var m = new LinkedHashMap<String, String>();
+        m.put("r0_Version", "2.3");
+        m.put("r1_MerchantNo", "JP1");
+        m.put("r2_RefundOrderNo", "R1");
+        m.put("r3_RefundAmount", "1.00");
+        m.put("r4_RefundTrxNo", "QRTRX1");
+        m.put("ra_Status", raStatus);
+        m.put("rb_Code", "100");
+        m.put("rc_CodeMsg", "");
+        m.put("hmac", JoinpaySignUtil.sign(m, JoinpayQueryHandler.REFUND_QUERY_RESP_FIELDS, KEY));
+        return queryRespOf(m);
+    }
+
+    /** 打款查单应答：status 按给定状态，platformSerialNo 用 Q 前缀与通知值区分优先级 */
+    private static HttpHelper.HttpResponse transferQueryResp(String status) {
+        var data = new LinkedHashMap<String, String>();
+        data.put("status", status);
+        data.put("errorCode", "");
+        data.put("errorDesc", "");
+        data.put("userNo", "JP1");
+        data.put("merchantOrderNo", "T1");
+        data.put("platformSerialNo", "QPSN1");
+        data.put("hmac", JoinpaySignUtil.sign(data, JoinpayQueryHandler.TRANSFER_QUERY_RESP_FIELDS, KEY));
+        var root = new LinkedHashMap<String, Object>();
+        root.put("statusCode", "2001");
+        root.put("message", "查询成功");
+        root.put("data", data);
+        return new HttpHelper.HttpResponse(200, Map.of(),
+                new String(HttpHelper.MAPPER.valueToTree(root).toString().getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8).getBytes(StandardCharsets.UTF_8),
+                "req", 10, 1);
+    }
+
+    private static HttpHelper.HttpResponse queryRespOf(Map<String, String> m) {
+        try {
+            return new HttpHelper.HttpResponse(200, Map.of(),
+                    HttpHelper.MAPPER.writeValueAsBytes(m), "req", 10, 1);
+        } catch (Exception e) {
+            throw new IllegalStateException("查单应答序列化失败", e);
+        }
     }
 
     /** GET 支付通知：参数在 query（验签前 URL 解码） */

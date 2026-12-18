@@ -125,8 +125,8 @@ class WxpayNotifyHandlerTest {
         return "-----BEGIN " + header + "-----\n" + b64 + "\n-----END " + header + "-----";
     }
 
-    /** 平台证书下载 stub（client 懒加载）。 */
-    private static void stubPlatformCertDownload(MockedStatic<HttpHelper> mocked) throws Exception {
+    /** 平台证书下载 stub + 查单 GET stub（返回已验签 JSON）。 */
+    private static void stubGetWithQuery(MockedStatic<HttpHelper> mocked, String queryJson) throws Exception {
         var certPem = new String(
                 WxpayNotifyHandlerTest.class.getResourceAsStream("/certs/platform_test_cert.pem")
                         .readAllBytes(), StandardCharsets.UTF_8);
@@ -140,8 +140,41 @@ class WxpayNotifyHandlerTest {
                 return new HttpHelper.HttpResponse(200, Map.of(),
                         certJson.getBytes(StandardCharsets.UTF_8), "req", 10, 1);
             }
+            if (queryJson != null) return signedGetResponse(queryJson);
             throw new IllegalStateException("unexpected GET " + url);
         });
+    }
+
+    private static HttpHelper.HttpResponse signedGetResponse(String bodyJson) throws Exception {
+        var timestamp = String.valueOf(System.currentTimeMillis() / 1000);
+        var nonce = "resp-nonce";
+        var signature = RsaKeys.sign(timestamp + "\n" + nonce + "\n" + bodyJson + "\n", PLATFORM_KEY);
+        var headers = new java.util.LinkedHashMap<String, List<String>>();
+        headers.put("wechatpay-timestamp", List.of(timestamp));
+        headers.put("wechatpay-nonce", List.of(nonce));
+        headers.put("wechatpay-serial", List.of("SERIAL1"));
+        headers.put("wechatpay-signature", List.of(signature));
+        return new HttpHelper.HttpResponse(200, headers,
+                bodyJson.getBytes(StandardCharsets.UTF_8), "req", 10, 1);
+    }
+
+    private static String queryOrderSuccess() {
+        return "{\"out_trade_no\":\"" + TRADE_NO + "\",\"transaction_id\":\"QTX1\","
+                + "\"trade_state\":\"SUCCESS\",\"payer\":{\"openid\":\"QOPENID1\"},"
+                + "\"amount\":{\"total\":30000}}";
+    }
+
+    private static String queryRefundSuccess() {
+        return "{\"refund_id\":\"QRF1\",\"status\":\"SUCCESS\"}";
+    }
+
+    private static String queryRefundClosed() {
+        return "{\"refund_id\":\"QRF1\",\"status\":\"CLOSED\"}";
+    }
+
+    /** 平台证书下载 stub（client 懒加载）。 */
+    private static void stubPlatformCertDownload(MockedStatic<HttpHelper> mocked) throws Exception {
+        stubGetWithQuery(mocked, null);
     }
 
     private static String payPlain(String tradeState) {
@@ -188,13 +221,13 @@ class WxpayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("支付通知 SUCCESS + 金额一致 → 推进主单 S_OK（apiNo=transaction_id + buyer）")
+    @DisplayName("支付通知 SUCCESS + 金额一致 → 推进主单 S_OK（apiNo/buyer 取查单回执优先）")
     void paySuccessCompletes() throws Exception {
         var ctx = notifyCtx(payPlain("SUCCESS"), false);
         var cb = ctx.getCallback();
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
-            stubPlatformCertDownload(mocked);
+            stubGetWithQuery(mocked, queryOrderSuccess());
 
             var resp = new WxpayNotifyHandler().payNotify(ctx);
 
@@ -203,8 +236,27 @@ class WxpayNotifyHandlerTest {
             verify(cb).completeBiz(done.capture());
             assertThat(done.getValue().getBizType()).isEqualTo(BizType.T_PAY);
             assertThat(done.getValue().getState()).isEqualTo(BizState.S_OK);
-            assertThat(done.getValue().getApiNo()).isEqualTo("TX1");
-            assertThat(done.getValue().getBuyer()).isEqualTo("OPENID1");
+            assertThat(done.getValue().getApiNo()).isEqualTo("QTX1");
+            assertThat(done.getValue().getBuyer()).isEqualTo("QOPENID1");
+        }
+    }
+
+    @Test
+    @DisplayName("支付通知 SUCCESS 查单未确认 → query_failed 不推进")
+    void paySuccessQueryNotConfirmed() throws Exception {
+        var ctx = notifyCtx(payPlain("SUCCESS"), false);
+        var cb = ctx.getCallback();
+        var queryWait = "{\"out_trade_no\":\"" + TRADE_NO + "\",\"trade_state\":\"NOTPAY\","
+                + "\"amount\":{\"total\":30000}}";
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            stubGetWithQuery(mocked, queryWait);
+
+            var resp = new WxpayNotifyHandler().payNotify(ctx);
+
+            assertThat(resp).isInstanceOf(NotifyResponse.Fail.class);
+            assertThat(((NotifyResponse.Fail) resp).body()).contains("query_failed");
+            verify(cb, never()).completeBiz(any());
         }
     }
 
@@ -238,7 +290,7 @@ class WxpayNotifyHandlerTest {
         when(ctx.getCallback().getSubOrders(any())).thenReturn(List.of());
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
-            stubPlatformCertDownload(mocked);
+            stubGetWithQuery(mocked, queryRefundClosed());
 
             var resp = new WxpayNotifyHandler().refundNotify(ctx);
 
@@ -291,20 +343,39 @@ class WxpayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("退款通知 SUCCESS → 退款单 S_OK（apiNo=refund_id）")
+    @DisplayName("退款通知 SUCCESS → 退款单 S_OK（查单确认后推进，apiNo 取查单回执优先）")
     void refundSuccessCompletes() throws Exception {
         var ctx = refundCtx("{\"out_refund_no\":\"" + REFUND_NO + "\",\"refund_status\":\"SUCCESS\","
                 + "\"refund_id\":\"RF9\",\"transaction_id\":\"TXREF9\"}");
         when(ctx.getCallback().getSubOrders(any())).thenReturn(List.of());
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
-            stubPlatformCertDownload(mocked);
+            stubGetWithQuery(mocked, queryRefundSuccess());
 
             new WxpayNotifyHandler().refundNotify(ctx);
 
             var d = capturedComplete(ctx).getValue();
             assertThat(d.getState()).isEqualTo(BizState.S_OK);
-            assertThat(d.getApiNo()).isEqualTo("RF9");
+            assertThat(d.getApiNo()).isEqualTo("QRF1");
+        }
+    }
+
+    @Test
+    @DisplayName("退款通知 SUCCESS 查单未确认 → query_failed 不推进")
+    void refundSuccessQueryNotConfirmed() throws Exception {
+        var ctx = refundCtx("{\"out_refund_no\":\"" + REFUND_NO + "\",\"refund_status\":\"SUCCESS\","
+                + "\"refund_id\":\"RF9\"}");
+        when(ctx.getCallback().getSubOrders(any())).thenReturn(List.of());
+        var queryWait = "{\"refund_id\":\"RF9\",\"status\":\"PROCESSING\"}";
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            stubGetWithQuery(mocked, queryWait);
+
+            var resp = new WxpayNotifyHandler().refundNotify(ctx);
+
+            assertThat(resp).isInstanceOf(NotifyResponse.Fail.class);
+            assertThat(((NotifyResponse.Fail) resp).body()).contains("query_failed");
+            verify(ctx.getCallback(), never()).completeBiz(any());
         }
     }
 

@@ -16,7 +16,6 @@ import com.okpay.plugin.model.OrderSnapshot;
 import com.okpay.plugin.model.PageOutcome;
 import com.okpay.plugin.model.RequestSnapshot;
 import com.okpay.plugin.sdk.HttpHelper;
-import com.okpay.plugin.sdk.ResultUnknownException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -29,7 +28,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -142,37 +140,35 @@ class JksfpayHandlerTest {
     }
 
     @Test
-    @DisplayName("响应不可解析 → 结果未知")
-    void createUnparseableThrowsResultUnknown() throws Exception {
+    @DisplayName("响应不可解析 → 创建失败")
+    void createUnparseableFails() throws Exception {
         var ctx = ctx(mock(HostCallback.class));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
             mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
                     .thenAnswer(inv -> response(200, "<html>blocked</html>"));
 
-            assertThatThrownBy(() -> new JksfpayHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("HTTP Status Code:200");
+            var outcome = new JksfpayHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
     @Test
-    @DisplayName("传输失败 → 结果未知")
-    void createTransportFailureThrowsResultUnknown() throws Exception {
+    @DisplayName("传输失败 → 创建失败")
+    void createTransportFailureFails() throws Exception {
         var ctx = ctx(mock(HostCallback.class));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
             mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
                     .thenThrow(new IOException("timeout"));
 
-            assertThatThrownBy(() -> new JksfpayHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessage("接口通道服务异常，未返回预期响应！");
+            var outcome = new JksfpayHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
     @Test
-    @DisplayName("成功但无支付地址 → 结果未知")
+    @DisplayName("成功但无支付地址 → 创建失败")
     void createSuccessWithoutUrlIsWait() throws Exception {
         var ctx = ctx(mock(HostCallback.class));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
@@ -180,9 +176,9 @@ class JksfpayHandlerTest {
             mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
                     .thenAnswer(inv -> response(200, signedResponse(new LinkedHashMap<>(), null)));
 
-            assertThatThrownBy(() -> new JksfpayHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessage("渠道下单成功但未返回支付地址");
+            var outcome = new JksfpayHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
+            assertThat(((PageOutcome.Failed) outcome).failure().message()).isEqualTo("渠道下单成功但未返回支付地址");
         }
     }
 

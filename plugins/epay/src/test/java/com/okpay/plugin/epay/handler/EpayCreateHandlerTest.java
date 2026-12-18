@@ -9,7 +9,6 @@ import com.okpay.plugin.model.LockExtResult;
 import com.okpay.plugin.model.OrderSnapshot;
 import com.okpay.plugin.model.PageOutcome;
 import com.okpay.plugin.sdk.HttpHelper;
-import com.okpay.plugin.sdk.ResultUnknownException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -20,7 +19,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -117,8 +115,8 @@ class EpayCreateHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("渠道 HTTP 层失败（502 nginx 错误页）：结果未知，抛 ResultUnknownException")
-    void channelHttpFailureThrowsResultUnknown() throws Exception {
+    @DisplayName("渠道 HTTP 层失败（502 nginx 错误页）：渠道未受理，创建失败")
+    void channelHttpFailureFails() throws Exception {
         var ctx = ctx(cfgRaw("https://gw.test/", false));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
 
@@ -130,9 +128,8 @@ class EpayCreateHandlerTest {
                                     .getBytes(StandardCharsets.UTF_8),
                             "req", 10, 1));
 
-            assertThatThrownBy(() -> new EpayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("502");
+            var outcome = new EpayCreateHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
@@ -156,8 +153,8 @@ class EpayCreateHandlerTest {
     }
 
     @Test
-    @DisplayName("渠道 200 但响应体不是预期 JSON（HTML/CDN 拦截页）：结果未知，抛 ResultUnknownException")
-    void channelUnparseableBodyThrowsResultUnknown() throws Exception {
+    @DisplayName("渠道 200 但响应体不是预期 JSON（HTML/CDN 拦截页）：渠道未受理，创建失败")
+    void channelUnparseableBodyFails() throws Exception {
         var ctx = ctx(cfgRaw("https://gw.test/", false));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
 
@@ -167,9 +164,8 @@ class EpayCreateHandlerTest {
                             "<html>cloudflare 拦截页</html>".getBytes(StandardCharsets.UTF_8),
                             "req", 10, 1));
 
-            assertThatThrownBy(() -> new EpayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("HTTP Status Code:200");
+            var outcome = new EpayCreateHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 

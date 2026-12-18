@@ -3,6 +3,7 @@ package com.okpay.plugin.alipay.handler;
 import static com.okpay.plugin.sdk.PaymentUtils.toCents;
 
 import tools.jackson.databind.JsonNode;
+import com.okpay.plugin.enums.BizState;
 import com.okpay.plugin.model.*;
 import com.okpay.plugin.sdk.*;
 import com.okpay.plugin.alipay.util.AlipayConfig;
@@ -17,9 +18,14 @@ import java.util.*;
  *
  * <p>流程：验签（RSA2）→ 校验字段 → 推进订单/退款状态机。</p>
  *
- * <p>支付订单没有“失败”终态：TRADE_CLOSED（未付款超时关闭/支付后全额退款）等非成功状态只 ack，
+ * <p>支付订单没有”失败”终态：TRADE_CLOSED（未付款超时关闭/支付后全额退款）等非成功状态只 ack，
  * 不推进状态、不写失败结果（退款造成的关闭由退款链路推进）。退款通知只有 REFUND_SUCCESS 是成功，
- * 文档未给出明确的“退款失败”通知状态，其余一律 S_WAIT。</p>
+ * 文档未给出明确的”退款失败”通知状态，其余一律 S_WAIT。</p>
+ *
+ * <p>防伪造回调入账：验签/单号/金额校验通过后，凡终态推进（支付成功/退款成功）
+ * 必须先经官方查单接口确认同一终态（{@link AlipayQueryHandler} 共享查询）；
+ * 查单异常/未确认终态 → 应答 query_failed 不推进，交渠道重发或查询轮询收敛。
+ * 合单子单累计（updateSubOrder）以及退款处理中（S_WAIT）簿记不查单。</p>
  */
 public class AlipayNotifyHandler {
 
@@ -70,8 +76,13 @@ public class AlipayNotifyHandler {
             }
 
             try {
+                // 查单确认（防伪造回调）：官方查询未确认支付成功 → 不推进，交渠道重发
+                var confirmed = AlipayQueryHandler.queryOrder(ctx, order.getTradeNo());
+                if (confirmed.getState() != BizState.S_OK)
+                    return Notify.fail("query_failed");
                 Sdk.completeOrderOk(ctx, order.getTradeNo(),
-                        params.get("trade_no"), buyerIdOf(params));
+                        firstNonBlank(confirmed.getApiNo(), params.get("trade_no")),
+                        firstNonBlank(confirmed.getBuyer(), buyerIdOf(params)));
             } catch (Exception e) {
                 return Notify.fail("complete_error");
             }
@@ -114,9 +125,12 @@ public class AlipayNotifyHandler {
                 return Notify.fail("notify_error");
             }
             if (subs.isEmpty()) {
-                // 单笔退款通知：REFUND_SUCCESS 即终态
+                // 单笔退款通知：查单确认 REFUND_SUCCESS 后推进终态（防伪造回调）
                 try {
-                    Sdk.completeRefundOk(ctx, refund.getRefundNo(), params.get("trade_no"));
+                    var confirmed = AlipayQueryHandler.queryRefund(ctx, refund.getRefundNo());
+                    if (confirmed.getState() != BizState.S_OK) return Notify.fail("query_failed");
+                    Sdk.completeRefundOk(ctx, refund.getRefundNo(),
+                            firstNonBlank(confirmed.getApiNo(), params.get("trade_no")));
                 } catch (Exception e) {
                     return Notify.fail("notify_error");
                 }
@@ -143,11 +157,15 @@ public class AlipayNotifyHandler {
                     }
                 }
             }
-            // 全部子单退完才推进主退款单终态（部分退完保持 PENDING，靠查单续退）
+            // 全部子单退完才推进主退款单终态（部分退完保持 PENDING，靠查单续退）；
+            // 全退终态同样先经退款查单确认（合单退款查单内部续退，见 AlipayQueryHandler.queryRefund）
             try {
                 var after = Sdk.getSubOrders(ctx, tradeNo);
                 if (after.stream().allMatch(s -> s.getRefundMoney() >= s.getMoney())) {
-                    Sdk.completeRefundOk(ctx, refund.getRefundNo(), params.get("trade_no"));
+                    var confirmed = AlipayQueryHandler.queryRefund(ctx, refund.getRefundNo());
+                    if (confirmed.getState() != BizState.S_OK) return Notify.fail("query_failed");
+                    Sdk.completeRefundOk(ctx, refund.getRefundNo(),
+                            firstNonBlank(confirmed.getApiNo(), params.get("trade_no")));
                 }
             } catch (Exception e) {
                 // 宿主回调失败已由宿主记录，回 FAIL 让通道重试。
@@ -226,7 +244,12 @@ public class AlipayNotifyHandler {
                 }
             }
             try {
-                Sdk.completeOrderOk(ctx, order.getTradeNo(), firstApi, buyerIdOf(params));
+                // 查单确认（防伪造合单回调）：查询未确认成功 → 拒收交渠道重发
+                var confirmed = AlipayQueryHandler.queryOrder(ctx, order.getTradeNo());
+                if (confirmed.getState() != BizState.S_OK) return Notify.fail("query_failed");
+                Sdk.completeOrderOk(ctx, order.getTradeNo(),
+                        firstNonBlank(confirmed.getApiNo(), firstApi),
+                        firstNonBlank(confirmed.getBuyer(), buyerIdOf(params)));
             } catch (Exception e) {
                 return Notify.fail("notify_error");
             }
@@ -244,6 +267,12 @@ public class AlipayNotifyHandler {
     private static String buyerIdOf(Map<String, String> params) {
         var buyer = params.get("buyer_id");
         return buyer != null && !buyer.isBlank() ? buyer : params.get("buyer_open_id");
+    }
+
+    /** 返回第一个非 null 且非空白的值；全空则返回空字符串。 */
+    private static String firstNonBlank(String... values) {
+        for (var v : values) if (v != null && !v.isBlank()) return v;
+        return "";
     }
 
     // =========================================================================

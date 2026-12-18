@@ -287,7 +287,7 @@ class WxpayCreateHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("渠道 HTTP 层失败（502 非 JSON 错误页）：下单是否受理未知 → ResultUnknownException（S_WAIT，含状态码）")
+    @DisplayName("渠道 HTTP 层失败（502 非 JSON 错误页）：响应不可解析 → PageOutcome.Failed（建单 fail-closed）")
     void channelHttpFailureIsResultUnknown() throws Exception {
         var ctx = ctx(UA_PC, null, false, null, cfgRaw("1", true, false, false));
         var cb = ctx.getCallback();
@@ -301,10 +301,9 @@ class WxpayCreateHandlerTest {
                             "<html><head><title>502 Bad Gateway</title></head><body></body></html>"
                                     .getBytes(StandardCharsets.UTF_8),
                             "req", 10, 1));
-            // 渠道挂时无法判定是否已受理下单：不能构造明确失败，归 S_WAIT
-            assertThatThrownBy(() -> new WxpayCreateHandler().wxpay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("接口通道服务异常，未返回预期响应！HTTP Status Code:502");
+            // create fail-closed：渠道未受理 → PageOutcome.Failed（宿主 S_FAIL）
+            var outcome = new WxpayCreateHandler().wxpay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
@@ -332,7 +331,7 @@ class WxpayCreateHandlerTest {
     }
 
     @Test
-    @DisplayName("微信 500 SYSTEM_ERROR → ResultUnknownException（S_WAIT，可重试）")
+    @DisplayName("微信 500 SYSTEM_ERROR（可解析 JSON）：渠道未受理 → PageOutcome.Failed（建单 fail-closed）")
     void systemError5xxIsResultUnknown() throws Exception {
         var ctx = ctx(UA_PC, null, false, null, cfgRaw("1", true, false, false));
         var cb = ctx.getCallback();
@@ -346,9 +345,11 @@ class WxpayCreateHandlerTest {
                                     .getBytes(StandardCharsets.UTF_8),
                             "req", 10, 1));
 
-            assertThatThrownBy(() -> new WxpayCreateHandler().wxpay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("SYSTEM_ERROR");
+            // create fail-closed：渠道未受理 → PageOutcome.Failed（宿主 S_FAIL）
+            var outcome = new WxpayCreateHandler().wxpay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
+            assertThat(((PageOutcome.Failed) outcome).failure().message())
+                    .contains("SYSTEM_ERROR");
         }
     }
 

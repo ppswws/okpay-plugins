@@ -33,7 +33,7 @@ public class AlipayQueryHandler extends AbstractBizHandler {
     // 订单查询
     // =========================================================================
 
-    private BizResult queryOrder(InvokeContext ctx, String tradeNo) {
+    static BizResult queryOrder(InvokeContext ctx, String tradeNo) {
         if (tradeNo == null || tradeNo.isBlank())
             throw new ExpectedFailureException("订单号为空");
 
@@ -68,7 +68,7 @@ public class AlipayQueryHandler extends AbstractBizHandler {
     // 退款查询
     // =========================================================================
 
-    private BizResult queryRefund(InvokeContext ctx, String refundNo) {
+    static BizResult queryRefund(InvokeContext ctx, String refundNo) {
         if (refundNo == null || refundNo.isBlank())
             throw new ExpectedFailureException("退款单号为空");
 
@@ -105,7 +105,7 @@ public class AlipayQueryHandler extends AbstractBizHandler {
      * 全 TRADE_SUCCESS/FINISHED 且金额一致 → 逐子单已付 + S_OK（apiNo=首个子单渠道交易号）；
      * 其余（等待/关闭/撤销/业务错误/金额不符）一律 S_WAIT：支付订单查单不使用 S_FAIL。
      */
-    private BizResult queryCombine(InvokeContext ctx, String tradeNo, List<SubOrderSnapshot> subs) {
+    static BizResult queryCombine(InvokeContext ctx, String tradeNo, List<SubOrderSnapshot> subs) {
         try {
             var cfg = AlipayConfig.from(ctx);
             String firstApi = null;

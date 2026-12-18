@@ -164,13 +164,13 @@ public class JoinpayCreateHandler {
         try {
             var resp = HttpHelper.post(ctx, "https://trade.joinpay.com/tradeRt/uniPay", reqBody,
                     "application/x-www-form-urlencoded");
-            // 先解析、后分类：HTTP 状态不作为业务成败判据；无法解析才是结果未定（S_WAIT）
+            // 先解析、后分类：无法解析（含 HTTP 非 2xx）→ 明确失败，渠道未受理
             var respMap = JoinpayUtil.parseJsonNum(resp.bodyAsString());
             if (respMap.isEmpty())
-                throw new ResultUnknownException(channelFailure(resp.statusCode()));
-            // 可解析但验签不过：应答不可信，同样结果未定
+                throw new FailureException(channelFailure(resp.statusCode()));
+            // 可解析但验签不过：应答不可信 → 明确失败
             if (!JoinpaySignUtil.verify(respMap, PAY_RESP_FIELDS, cfg.getAppkey()))
-                throw new ResultUnknownException("返回验签失败");
+                throw new FailureException("返回验签失败");
             // 渠道有响应且可解析、明确业务拒绝 → 明确失败
             if (!"100".equals(respMap.get("ra_Code")))
                 return Sdk.FetchResult.of(Pages.fail(rejectMessage(respMap)), resp);
@@ -178,11 +178,11 @@ public class JoinpayCreateHandler {
                     : toPage(respMap, pageName, isH5);
             return Sdk.FetchResult.of(page, resp);
         } catch (IOException e) {
-            // 传输层失败（超时/连接失败）：无 HTTP 响应，结果未知
-            throw new ResultUnknownException(channelFailure(), e);
+            // 传输层失败（超时/连接失败）：渠道未受理 → 明确失败
+            throw new FailureException(channelFailure(), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new ResultUnknownException(channelFailure(), e);
+            throw new FailureException(channelFailure(), e);
         }
     }
 

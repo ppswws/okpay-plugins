@@ -25,23 +25,23 @@ public class JoinpayQueryHandler extends AbstractBizHandler {
     private static final String TRANSFER_QUERY_URL = "https://www.joinpay.com/payment/pay/singlePayQuery";
 
     private static final List<String> ORDER_QUERY_REQ_FIELDS = List.of("p0_Version", "p1_MerchantNo", "p2_OrderNo");
-    /** 订单查询应答验签字段（hmac 单独取，不参与拼接） */
-    private static final List<String> ORDER_QUERY_RESP_FIELDS = List.of(
+    /** 订单查询应答验签字段（hmac 单独取，不参与拼接）；包级可见供通知查单确认测试同源引用 */
+    static final List<String> ORDER_QUERY_RESP_FIELDS = List.of(
             "r0_Version","r1_MerchantNo","r2_OrderNo","r3_Amount","r4_ProductName","r5_TrxNo",
             "r6_BankTrxNo","r7_Fee","r8_FrpCode","ra_Status","rb_Code","rc_CodeMsg",
             "rd_OpenId","re_DiscountAmount","rf_PayTime","rh_cardType","rj_BankCode",
             "rl_ContractId","rm_SpecialInfo","ro_SettleAmount");
 
     private static final List<String> REFUND_QUERY_REQ_FIELDS = List.of("p0_Version", "p1_MerchantNo", "p2_RefundOrderNo");
-    /** 退款查询应答验签字段（rd_MarketRefAmount 当前未使用但验签仍需拼接；hmac 单独取） */
-    private static final List<String> REFUND_QUERY_RESP_FIELDS = List.of(
+    /** 退款查询应答验签字段（rd_MarketRefAmount 当前未使用但验签仍需拼接；hmac 单独取）；包级可见供通知查单确认测试同源引用 */
+    static final List<String> REFUND_QUERY_RESP_FIELDS = List.of(
             "r0_Version","r1_MerchantNo","r2_RefundOrderNo","r3_RefundAmount","r4_RefundTrxNo",
             "r5_RefundCompleteTime","r8_RefundWay","r9_ReceiveAccountNo","ra_Status","rb_Code",
             "rc_CodeMsg","rd_MarketRefAmount","re_FundsAccount");
 
     private static final List<String> TRANSFER_QUERY_REQ_FIELDS = List.of("userNo", "merchantOrderNo");
-    /** 打款查询应答 data 验签字段（hmac 单独取，不参与拼接） */
-    private static final List<String> TRANSFER_QUERY_RESP_FIELDS = List.of(
+    /** 打款查询应答 data 验签字段（hmac 单独取，不参与拼接）；包级可见供通知查单确认测试同源引用 */
+    static final List<String> TRANSFER_QUERY_RESP_FIELDS = List.of(
             "status","errorCode","errorDesc","userNo","tradeMerchantNo","merchantOrderNo",
             "platformSerialNo","receiverAccountNoEnc","receiverNameEnc","paidAmount","fee");
 
@@ -56,7 +56,7 @@ public class JoinpayQueryHandler extends AbstractBizHandler {
     // 订单查询
     // =========================================================================
 
-    private BizResult queryOrder(InvokeContext ctx) {
+    static BizResult queryOrder(InvokeContext ctx) {
         var cfg = JoinpayConfig.from(ctx);
         var params = new LinkedHashMap<String, String>();
         params.put("p0_Version","2.6"); params.put("p1_MerchantNo",cfg.getAppid());
@@ -88,7 +88,7 @@ public class JoinpayQueryHandler extends AbstractBizHandler {
     // 退款查询
     // =========================================================================
 
-    private BizResult queryRefund(InvokeContext ctx) {
+    static BizResult queryRefund(InvokeContext ctx) {
         var cfg = JoinpayConfig.from(ctx);
         var refund = ctx.getRefund();
         var params = new LinkedHashMap<String, String>();
@@ -121,7 +121,7 @@ public class JoinpayQueryHandler extends AbstractBizHandler {
     // 打款查询
     // =========================================================================
 
-    private BizResult queryTransfer(InvokeContext ctx) {
+    static BizResult queryTransfer(InvokeContext ctx) {
         var cfg = JoinpayConfig.from(ctx);
         var transfer = ctx.getTransfer();
         var params = new LinkedHashMap<String, String>();

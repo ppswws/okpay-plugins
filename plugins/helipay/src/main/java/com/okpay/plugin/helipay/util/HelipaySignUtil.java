@@ -90,9 +90,9 @@ public final class HelipaySignUtil {
     static final List<String> RESP_TRANSFER_QUERY = List.of(
             "rt1_bizType", "rt2_retCode", "rt4_customerNumber", "rt5_orderId", "rt6_serialNumber",
             "rt7_orderStatus");
-    /** rt15_amountToBeSettled 不参与签名（接口文档明确） */
+    /** rt15_amountToBeSettled 不参与签名（接口文档明确）；rt3_retMsg 同其他响应类型，不参与签名 */
     static final List<String> RESP_MERCHANT_ACCOUNT_QUERY = List.of(
-            "rt1_bizType", "rt2_retCode", "rt3_retMsg", "rt4_customerNumber", "rt5_accountStatus",
+            "rt1_bizType", "rt2_retCode", "rt4_customerNumber", "rt5_accountStatus",
             "rt6_balance", "rt7_frozenBalance", "rt8_d0Balance", "rt9_T1Balance", "rt10_currency",
             "rt11_createDate", "rt12_desc");
 
@@ -157,10 +157,10 @@ public final class HelipaySignUtil {
         return sign(params, NOTIFY_ORDER, key);
     }
 
-    /** 响应验签：无 sign 字段时直接放行（fail-open；通知验签则缺失即拒绝） */
+    /** 响应验签：sign 缺失一律拒绝（fail-closed，与通知验签行为一致） */
     public static boolean verifyResponse(Map<String, String> params, String key) {
         var sign = params.get("sign");
-        if (sign == null || sign.isBlank()) return true;
+        if (sign == null || sign.isBlank()) return false;
         return sign.equalsIgnoreCase(signResponse(params, key));
     }
 

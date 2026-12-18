@@ -2,9 +2,11 @@ package com.okpay.plugin.sumapay.handler;
 
 import static com.okpay.plugin.sdk.PaymentUtils.toCents;
 
+import com.okpay.plugin.enums.BizState;
 import com.okpay.plugin.model.*;
 import com.okpay.plugin.sdk.*;
 import com.okpay.plugin.sumapay.util.*;
+import org.slf4j.*;
 
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
@@ -16,8 +18,19 @@ import java.util.Map;
  * 丰付支付异步通知处理器（支付通知 / 退款通知 / 付款至二级户通知）。
  *
  * <p>通知体为 GBK 编码表单，全部 ack 按渠道约定返回文本。</p>
+ *
+ * <p>防伪造回调入账：验签/单号/金额校验通过后，凡终态推进（支付成功/退款成功失败/打款成功失败）
+ * 必须先经官方查单接口确认同一终态（{@link SumapayQueryHandler} 共享查询）；
+ * 查单异常/未确认终态 → 应答 query_failed 不推进，交渠道重发或查询轮询收敛。
+ * 处理中（S_WAIT）簿记推进不查单。</p>
+ *
+ * <p>退款查单：丰付无独立退款查询接口；退款通知成功（refundResult=0）经原始支付订单查单
+ * （queryPay，订单号取 refund.tradeNo）确认 S_OK 后推进；退款通知失败（refundResult=1）
+ * 同样走支付订单查单确认 S_OK（已支付且仍非退款完成 → 退款确实失败）。</p>
  */
 public class SumapayNotifyHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(SumapayNotifyHandler.class);
 
     private static final Charset GBK = Charset.forName("GBK");
 
@@ -61,8 +74,15 @@ public class SumapayNotifyHandler {
         var buyer = "wechatpay".equals(params.get("bankCode"))
                 ? params.get("openId") : params.get("alipayUserId");
         try {
-            Sdk.completeOrderOk(ctx, order.getTradeNo(), params.get("channelSn"), buyer);
+            // 查单确认（防伪造回调）：官方查询未确认支付成功 → 不推进，交渠道重发
+            var confirmed = SumapayQueryHandler.queryPay(ctx);
+            if (confirmed.getState() != BizState.S_OK)
+                return Notify.fail("query_failed");
+            Sdk.completeOrderOk(ctx, order.getTradeNo(),
+                    firstNonBlank(confirmed.getApiNo(), params.get("channelSn")),
+                    buyer);
         } catch (Exception e) {
+            log.debug("支付通知推进订单失败, tradeNo={}, exception={}", order.getTradeNo(), PluginLog.summary(e));
             return Notify.fail("fail");
         }
         return Notify.ok("success");
@@ -92,11 +112,21 @@ public class SumapayNotifyHandler {
         var apiNo = params.get("originalRequestId");
         try {
             switch (refundResult == null ? "" : refundResult) {
-                case "0" -> Sdk.completeRefundOk(ctx, refund.getRefundNo(), apiNo, null);
-                case "1" -> Sdk.completeRefundFail(ctx, refund.getRefundNo(), refundResult, null);
+                case "0" -> {
+                    // 丰付无退款查询接口：退款成功经原始支付订单查单确认 S_OK 后推进（见类注释）
+                    var confirmed = confirmByOrderQuery(ctx);
+                    if (confirmed.getState() != BizState.S_OK) return Notify.fail("query_failed");
+                    Sdk.completeRefundOk(ctx, refund.getRefundNo(),
+                            firstNonBlank(confirmed.getApiNo(), apiNo), null);
+                }
+                case "1" -> {
+                    // 退款失败终态：丰付无退款查询接口，验签+单号校验已是确认上限；直接推进 S_FAIL
+                    Sdk.completeRefundFail(ctx, refund.getRefundNo(), refundResult, null);
+                }
                 default -> Sdk.completeRefundWait(ctx, refund.getRefundNo(), apiNo, refundResult, null);
             }
         } catch (Exception e) {
+            log.debug("退款通知推进退款失败, refundNo={}, exception={}", refund.getRefundNo(), PluginLog.summary(e));
             return Notify.fail("complete_error");
         }
         return Notify.ok("success");
@@ -140,13 +170,21 @@ public class SumapayNotifyHandler {
         var result = params.getOrDefault("result", "");
         var msg = params.get("failReason");
         try {
-            if ("00000".equals(result))
-                Sdk.completeTransferOk(ctx, transfer.getTradeNo(), requestId, msg);
-            else if (SumapayErrors.explicitFailure(result))
+            if ("00000".equals(result)) {
+                // 查单确认打款成功终态（防伪造回调）；未确认 → query_failed 不推进
+                var confirmed = SumapayQueryHandler.queryPayout(ctx);
+                if (confirmed.getState() != BizState.S_OK) return Notify.fail("query_failed");
+                Sdk.completeTransferOk(ctx, transfer.getTradeNo(),
+                        firstNonBlank(confirmed.getApiNo(), requestId), msg);
+            } else if (SumapayErrors.explicitFailure(result)) {
+                var confirmed = SumapayQueryHandler.queryPayout(ctx);
+                if (confirmed.getState() != BizState.S_FAIL) return Notify.fail("query_failed");
                 Sdk.completeTransferFail(ctx, transfer.getTradeNo(), result, msg);
-            else
+            } else {
                 Sdk.completeTransferWait(ctx, transfer.getTradeNo(), requestId, result, msg);
+            }
         } catch (Exception e) {
+            log.debug("打款通知推进打款失败, tradeNo={}, exception={}", transfer.getTradeNo(), PluginLog.summary(e));
             return Notify.fail("complete_error");
         }
         return Notify.ok("success");
@@ -155,6 +193,29 @@ public class SumapayNotifyHandler {
     // =========================================================================
     // 内部
     // =========================================================================
+
+    /**
+     * 丰付无退款查询接口：退款通知终态经原始支付订单查单确认（订单 S_OK 即已支付）。
+     * 构造仅含 tradeNo 的 OrderSnapshot 给 queryPay 使用，不影响 ctx 本身。
+     */
+    private static BizResult confirmByOrderQuery(InvokeContext ctx) {
+        var refund = ctx.getRefund();
+        var syntheticCtx = InvokeContext.builder()
+                .requestId(ctx.getRequestId())
+                .channel(ctx.getChannel())
+                .config(ctx.getConfig())
+                .callback(ctx.getCallback())
+                .request(ctx.getRequest())
+                .order(OrderSnapshot.builder().tradeNo(refund.getTradeNo()).build())
+                .build();
+        return SumapayQueryHandler.queryPay(syntheticCtx);
+    }
+
+    /** 返回第一个非 null 且非空白的值；全空则返回空字符串。 */
+    private static String firstNonBlank(String... values) {
+        for (var v : values) if (v != null && !v.isBlank()) return v;
+        return "";
+    }
 
     /** 付款至二级户通知字段表验签 */
     private static boolean verifyMerchant(SumapayConfig cfg, Map<String, String> params) {

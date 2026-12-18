@@ -1,9 +1,7 @@
 package com.okpay.plugin.okpay.util;
 
-import com.okpay.plugin.sdk.ExpectedFailureException;
 import com.okpay.plugin.sdk.HttpHelper;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.json.JsonMapper;
+import com.okpay.plugin.sdk.PaymentUtils;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -19,10 +17,6 @@ import java.util.TreeMap;
  * <p>JSON 数字按 PHP 字符串化规则参与签名（{@code 100.0 -> 100}）。</p>
  */
 public final class OkpaySign {
-
-    private static final JsonMapper NUM_MAPPER = HttpHelper.MAPPER.rebuild()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-            .build();
 
     private OkpaySign() {}
 
@@ -54,14 +48,8 @@ public final class OkpaySign {
                 && signature.equalsIgnoreCase(sign(params, key));
     }
 
-    @SuppressWarnings("unchecked")
     public static Map<String, Object> parseObject(String json) {
-        if (json == null || json.isBlank()) throw new ExpectedFailureException("空 JSON");
-        try {
-            return (Map<String, Object>) NUM_MAPPER.readValue(json, Map.class);
-        } catch (Exception e) {
-            throw new ExpectedFailureException("JSON 解析失败", e);
-        }
+        return PaymentUtils.parseJsonObject(json);
     }
 
     public static Map<String, String> textMap(Map<String, Object> raw) {

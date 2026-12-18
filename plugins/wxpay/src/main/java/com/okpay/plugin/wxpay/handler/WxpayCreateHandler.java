@@ -400,9 +400,9 @@ public class WxpayCreateHandler {
             throw e;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new ResultUnknownException(channelFailure(), e);
+            throw new FailureException(channelFailure(), e);
         } catch (Exception e) {
-            throw new ResultUnknownException("下单请求失败: " + e.getMessage(), e);
+            throw new FailureException("下单请求失败: " + e.getMessage(), e);
         }
     }
 
@@ -416,17 +416,11 @@ public class WxpayCreateHandler {
     // lockCreate
     // =========================================================================
 
-    /** 微信错误码中属系统/签名/权限/频率/验签，重试或修配置才有意义：结果未定（S_WAIT） */
-    private static final Set<String> WAIT_CODES = Set.of(
-            "SYSTEM_ERROR", "SYSTEMERROR", "SERVICE_UNAVAILABLE", "FREQUENCY_LIMITED",
-            "RATELIMIT_EXCEEDED", "SIGN_ERROR", "NOAUTH", "OPENID_MISMATCH", "RULELIMIT",
-            "VERIFY", "NOTIFY_DECRYPT");
-
     /**
      * 渠道客户端异常归类（依据 docs/llms文档/微信）：
      * <ul>
      *   <li>4xx 业务拒绝（PARAM_ERROR/ORDER_CLOSED/OUT_TRADE_NO_USED 等）→ {@link FailureException}（S_FAIL）</li>
-     *   <li>签名/权限/频率/系统/网关/验签失败 → {@link ResultUnknownException}（S_WAIT）</li>
+     *   <li>签名/权限/频率/系统/网关/验签失败/传输层失败 → {@link FailureException}（S_FAIL）：渠道未受理，不回调</li>
      * </ul>
      * 微信 v3 的非 2xx 业务错误带 JSON code/message，客户端已解析进异常；不按 HTTP 状态一刀切。
      */
@@ -436,25 +430,21 @@ public class WxpayCreateHandler {
             try {
                 return mode.execute(ctx, cfg, ctx.getOrder());
             } catch (WechatPayException e) {
-                if (explicitBusinessFailure(e))
-                    throw new FailureException(wechatErrMsg(e), e, e);
-                throw new ResultUnknownException(e.httpStatus() > 0
-                        ? channelFailure(e.httpStatus()) + "[" + wechatErrMsg(e) + "]"
-                        : "微信响应校验失败[" + wechatErrMsg(e) + "]", e, e);
+                // 明确业务拒绝或系统/签名/权限等错误：渠道均未受理 → FailureException
+                // 4xx 带可解析 code/message：直接用 wechatErrMsg；5xx/其他：加渠道前缀
+                String msg = e.httpStatus() > 0
+                        ? (e.code() != null && !e.code().isBlank() && e.httpStatus() < 500
+                                ? wechatErrMsg(e)
+                                : channelFailure(e.httpStatus()) + "[" + wechatErrMsg(e) + "]")
+                        : "微信响应校验失败[" + wechatErrMsg(e) + "]";
+                throw new FailureException(msg, e, e);
             } catch (IOException e) {
-                throw new ResultUnknownException(channelFailure(), e);
+                throw new FailureException(channelFailure(), e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new ResultUnknownException(channelFailure(), e);
+                throw new FailureException(channelFailure(), e);
             }
         });
-    }
-
-    private static boolean explicitBusinessFailure(WechatPayException e) {
-        var code = e.code();
-        // 只按解析出的业务码分类；无 code（非 JSON/非业务报文）归结果未定，不看 HTTP 状态
-        if (code == null || code.isBlank()) return false;
-        return !WAIT_CODES.contains(code);
     }
 
     private static String wechatErrMsg(WechatPayException e) {

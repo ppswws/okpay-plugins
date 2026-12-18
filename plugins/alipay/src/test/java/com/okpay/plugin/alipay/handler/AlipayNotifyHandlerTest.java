@@ -1,6 +1,7 @@
 package com.okpay.plugin.alipay.handler;
 
 import com.okpay.plugin.HostCallback;
+import com.okpay.plugin.enums.BizState;
 import com.okpay.plugin.model.ChannelSnapshot;
 import com.okpay.plugin.model.CompleteBizRequest;
 import com.okpay.plugin.model.InvokeContext;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -24,11 +26,13 @@ import java.security.KeyPairGenerator;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -40,6 +44,8 @@ import java.util.List;
  * 合单退款通知：首个子单成功不终态，全子单退完才推进主退款单，重发幂等，金额缺失不推进。
  *
  * <p>真实密钥 + 真实验签（RSA2 通知签名走真实公钥校验）。</p>
+ *
+ * <p>终态推进前必经官方查单确认（共享 AlipayQueryHandler）：查单未确认同终态 → query_failed 不推进。</p>
  */
 @DisplayName("AlipayNotifyHandler 支付通知/合单退款通知")
 class AlipayNotifyHandlerTest {
@@ -54,12 +60,15 @@ class AlipayNotifyHandlerTest {
 
     private static final String APP_ID = "2021000000000001";
     private static KeyPair KP;
+    /** 支付宝证书对应私钥（用于查询应答签名，cert mode 验签走证书公钥） */
+    private static java.security.PrivateKey ALIPAY_CERT_KEY;
 
     @BeforeAll
     static void setUp() throws Exception {
         var kpg = KeyPairGenerator.getInstance("RSA");
         kpg.initialize(2048);
         KP = kpg.generateKeyPair();
+        ALIPAY_CERT_KEY = RsaKeys.loadPrivateKey(loadResource("alipay.key"));
     }
 
     private static String pem(String header, byte[] der) {
@@ -120,7 +129,7 @@ class AlipayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("证书模式支付通知：支付宝证书私钥签名 → 验签通过走完成链路")
+    @DisplayName("证书模式支付通知：支付宝证书私钥签名 + 查单确认成功 → 验签通过走完成链路")
     void payNotifyCertModeCompletesOrder() throws Exception {
         var cb = mock(HostCallback.class);
         var params = new LinkedHashMap<String, String>();
@@ -132,7 +141,9 @@ class AlipayNotifyHandlerTest {
         params.put("buyer_id", "BUYER1");
         var ctx = certNotifyCtx(100L, certSignedForm(params), cb);
 
-        var resp = new AlipayNotifyHandler().payNotify(ctx);
+        // 证书模式：查询应答须用支付宝证书私钥（ALIPAY_CERT_KEY）签名，验签走证书公钥
+        var resp = run(() -> new AlipayNotifyHandler().payNotify(ctx),
+                certQueryOrderSuccess("T1", "ALI_CERT_NO", "BUYER1"));
         assertThat(bodyOf(resp)).isEqualTo("success");
 
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
@@ -184,7 +195,7 @@ class AlipayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("支付通知：走完成链路")
+    @DisplayName("支付通知：走完成链路（apiNo/buyer 取查单回执优先）")
     void payNotifyCompletesOrder() throws Exception {
         var cb = mock(HostCallback.class);
         var params = new LinkedHashMap<String, String>();
@@ -196,13 +207,33 @@ class AlipayNotifyHandlerTest {
         params.put("buyer_id", "BUYER1");
         var ctx = notifyCtx(100L, signedForm(params), cb);
 
-        var resp = new AlipayNotifyHandler().payNotify(ctx);
+        var resp = run(() -> new AlipayNotifyHandler().payNotify(ctx),
+                queryOrderSuccess("T1", "QALI_NO", "QBUYER1"));
         assertThat(bodyOf(resp)).isEqualTo("success");
 
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
-        assertThat(captor.getValue().getApiNo()).isEqualTo("ALI_NO");
+        assertThat(captor.getValue().getApiNo()).isEqualTo("QALI_NO");
+        assertThat(captor.getValue().getBuyer()).isEqualTo("QBUYER1");
         verify(cb, never()).lockOrderExt(any());
+    }
+
+    @Test
+    @DisplayName("支付通知查单未确认成功（WAIT_BUYER_PAY）→ query_failed，不推进")
+    void payNotifyQueryNotConfirmed() throws Exception {
+        var cb = mock(HostCallback.class);
+        var params = new LinkedHashMap<String, String>();
+        params.put("app_id", APP_ID);
+        params.put("out_trade_no", "T1");
+        params.put("trade_status", "TRADE_SUCCESS");
+        params.put("total_amount", "1.00");
+        params.put("trade_no", "ALI_NO");
+        var ctx = notifyCtx(100L, signedForm(params), cb);
+
+        var resp = run(() -> new AlipayNotifyHandler().payNotify(ctx),
+                queryOrderWait("WAIT_BUYER_PAY"));
+        assertThat(bodyOf(resp)).isEqualTo("query_failed");
+        verify(cb, never()).completeBiz(any());
     }
 
     @Test
@@ -235,12 +266,13 @@ class AlipayNotifyHandlerTest {
         params.put("buyer_open_id", "OPENID1");
         var ctx = notifyCtx(100L, signedForm(params), cb);
 
-        var resp = new AlipayNotifyHandler().payNotify(ctx);
+        var resp = run(() -> new AlipayNotifyHandler().payNotify(ctx),
+                queryOrderSuccess("T1", "ALI_NO", "QOPENID1"));
         assertThat(bodyOf(resp)).isEqualTo("success");
 
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
-        assertThat(captor.getValue().getBuyer()).isEqualTo("OPENID1");
+        assertThat(captor.getValue().getBuyer()).isEqualTo("QOPENID1");
     }
 
     @Test
@@ -309,13 +341,14 @@ class AlipayNotifyHandlerTest {
     }
 
     @Test
-    @DisplayName("合单退款通知：全子单退完 → 推进主退款单终态")
+    @DisplayName("合单退款通知：全子单退完 + 查单确认退款成功 → 推进主退款单终态")
     void combineRefundNotifyAllSubsFinal() throws Exception {
         var cb = mock(HostCallback.class);
         when(cb.getSubOrders(any())).thenReturn(twoSubs(15000, 0)).thenReturn(twoSubs(15000, 15000));
         var ctx = refundNotifyCtx(refundNotifyParams("S2", "R1_2", "150.00"), cb);
 
-        var resp = new AlipayNotifyHandler().refundNotify(ctx);
+        var resp = run(() -> new AlipayNotifyHandler().refundNotify(ctx),
+                queryRefundSuccess("R1", "TX1"));
         assertThat(bodyOf(resp)).isEqualTo("success");
 
         verify(cb).updateSubOrder(any());
@@ -323,7 +356,26 @@ class AlipayNotifyHandlerTest {
         verify(cb).completeBiz(captor.capture());
         assertThat(captor.getValue().getBizType()).isEqualTo(com.okpay.plugin.enums.BizType.T_REF);
         assertThat(captor.getValue().getState()).isEqualTo(com.okpay.plugin.enums.BizState.S_OK);
+        // apiNo：合单查单回执（refundCombine）不带渠道流水号 → 回退通知报文 trade_no
         assertThat(captor.getValue().getApiNo()).isEqualTo("TX1");
+    }
+
+    @Test
+    @DisplayName("合单退款通知：全子单退完 + 查单确认异常（回执不可得）→ query_failed，不推进")
+    void combineRefundNotifyAllSubsQueryNotConfirmed() throws Exception {
+        var cb = mock(HostCallback.class);
+        // 前两次 getSubOrders 供通知累计判定（subs / after），第三次由查单续退路径触发并失败
+        when(cb.getSubOrders(any())).thenReturn(twoSubs(15000, 0))
+                .thenReturn(twoSubs(15000, 15000))
+                .thenThrow(new RuntimeException("db down"));
+        var ctx = refundNotifyCtx(refundNotifyParams("S2", "R1_2", "150.00"), cb);
+
+        var resp = run(() -> new AlipayNotifyHandler().refundNotify(ctx),
+                queryRefundWait("R1"));
+        assertThat(bodyOf(resp)).isEqualTo("query_failed");
+
+        verify(cb).updateSubOrder(any());
+        verify(cb, never()).completeBiz(any());
     }
 
     @Test
@@ -354,5 +406,69 @@ class AlipayNotifyHandlerTest {
 
         verify(cb, never()).updateSubOrder(any());
         verify(cb, never()).completeBiz(any());
+    }
+
+    // =========================================================================
+    // 内部：查单确认桩（与 AlipayQueryHandler 应答验签同源）
+    // =========================================================================
+
+    /** 在 HttpHelper.post 桩（返回查单确认应答）内执行通知处理 */
+    private static NotifyResponse run(Supplier<NotifyResponse> action, byte[] queryBody) {
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
+                    .thenAnswer(inv -> new HttpHelper.HttpResponse(200, Map.of(), queryBody, "req", 10, 1));
+            return action.get();
+        }
+    }
+
+    /** 订单查单成功（TRADE_SUCCESS）应答；signed with KP （公钥模式） */
+    private static byte[] queryOrderSuccess(String outTradeNo, String tradeNo, String buyerUserId) throws Exception {
+        return signedResponseWith(KP.getPrivate(), "alipay_trade_query_response",
+                "{\"code\":\"10000\",\"msg\":\"Success\",\"out_trade_no\":\"" + outTradeNo + "\","
+                        + "\"trade_no\":\"" + tradeNo + "\",\"trade_status\":\"TRADE_SUCCESS\","
+                        + "\"buyer_user_id\":\"" + buyerUserId + "\","
+                        + "\"total_amount\":\"1.00\"}");
+    }
+
+    /** 订单查单成功（cert 模式：用 ALIPAY_CERT_KEY 签名） */
+    private static byte[] certQueryOrderSuccess(String outTradeNo, String tradeNo, String buyerUserId) throws Exception {
+        return signedResponseWith(ALIPAY_CERT_KEY, "alipay_trade_query_response",
+                "{\"code\":\"10000\",\"msg\":\"Success\",\"out_trade_no\":\"" + outTradeNo + "\","
+                        + "\"trade_no\":\"" + tradeNo + "\",\"trade_status\":\"TRADE_SUCCESS\","
+                        + "\"buyer_user_id\":\"" + buyerUserId + "\","
+                        + "\"total_amount\":\"1.00\"}");
+    }
+
+    /** 订单查单处理中（非成功）应答 */
+    private static byte[] queryOrderWait(String status) throws Exception {
+        return signedResponseWith(KP.getPrivate(), "alipay_trade_query_response",
+                "{\"code\":\"10000\",\"msg\":\"Success\","
+                        + "\"trade_status\":\"" + status + "\"}");
+    }
+
+    /** 退款查单成功（REFUND_SUCCESS）应答 */
+    private static byte[] queryRefundSuccess(String outRequestNo, String tradeNo) throws Exception {
+        return signedResponseWith(KP.getPrivate(), "alipay_trade_fastpay_refund_query_response",
+                "{\"code\":\"10000\",\"msg\":\"Success\","
+                        + "\"out_request_no\":\"" + outRequestNo + "\","
+                        + "\"trade_no\":\"QTXI\","
+                        + "\"refund_status\":\"REFUND_SUCCESS\"}");
+    }
+
+    /** 退款查单未确认（无 REFUND_SUCCESS）应答 */
+    private static byte[] queryRefundWait(String outRequestNo) throws Exception {
+        return signedResponseWith(KP.getPrivate(), "alipay_trade_fastpay_refund_query_response",
+                "{\"code\":\"10000\",\"msg\":\"Success\","
+                        + "\"out_request_no\":\"" + outRequestNo + "\"}");
+    }
+
+    private static byte[] signedResponse(String nodeName, String nodeJson) throws Exception {
+        return signedResponseWith(KP.getPrivate(), nodeName, nodeJson);
+    }
+
+    private static byte[] signedResponseWith(java.security.PrivateKey key, String nodeName, String nodeJson) throws Exception {
+        var sign = RsaKeys.sign(nodeJson, key);
+        return ("{\"" + nodeName + "\":" + nodeJson + ",\"sign\":\"" + sign + "\"}")
+                .getBytes(StandardCharsets.UTF_8);
     }
 }

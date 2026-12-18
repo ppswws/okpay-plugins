@@ -62,11 +62,11 @@ public class HasfpayHandler {
                 try {
                     parsed = parse(resp);
                 } catch (Exception e) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 var code = parsed.top().getOrDefault("code", "");
                 if (code.isBlank()) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 if (!"200".equals(code)) {
                     return Sdk.FetchResult.of(Pages.fail(messageOr(parsed.top(), "下单失败")), resp);
@@ -79,12 +79,12 @@ public class HasfpayHandler {
                 if (!qrcodeUrl.isBlank()) {
                     return Sdk.FetchResult.of(Pages.page(payType + "_qrcode", qrcodeUrl), resp);
                 }
-                throw new ResultUnknownException("渠道下单成功但未返回支付地址", resp);
+                return Sdk.FetchResult.of(Pages.fail("渠道下单成功但未返回支付地址"), resp);
             } catch (IOException e) {
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             }
         });
     }
@@ -143,11 +143,9 @@ public class HasfpayHandler {
         var outTradeId = data.get("outTradeId");
         if (outTradeId != null && !outTradeId.isBlank() && !order.getTradeNo().equals(outTradeId)) return false;
         var amountRaw = data.get("amount");
-        if (amountRaw != null && !amountRaw.isBlank()) {
-            var amount = yuanToCentsOrNull(amountRaw);
-            if (amount == null || amount != order.getReal()) return false;
-        }
-        return true;
+        if (amountRaw == null || amountRaw.isBlank()) return false;
+        var amount = yuanToCentsOrNull(amountRaw);
+        return amount != null && amount == order.getReal();
     }
 
     private static String messageOr(Map<String, String> top, String fallback) {
@@ -164,9 +162,8 @@ public class HasfpayHandler {
         var order = ctx.getOrder();
         var cfg = HasfpayConfig.from(ctx);
         var params = notifyParams(ctx);
-        if (params.isEmpty() || !HasfpaySign.verify(params, cfg.getSecretKey())) {
-            return Notify.fail(params.isEmpty() ? "invalid_notify_params" : "sign_error");
-        }
+        if (params.isEmpty()) return Notify.fail("invalid_notify_params");
+        if (!HasfpaySign.verify(params, cfg.getSecretKey())) return Notify.fail("sign_error");
         if (!"1".equals(params.get("orderStatus"))) return Notify.fail("status_invalid");
         if (!order.getTradeNo().equals(params.get("outTradeId"))) return Notify.fail("order_mismatch");
 

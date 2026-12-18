@@ -126,8 +126,8 @@ class WxpayCombineNotifyHandlerTest {
         return "-----BEGIN " + header + "-----\n" + b64 + "\n-----END " + header + "-----";
     }
 
-    /** 平台证书下载 stub（client 懒加载）。 */
-    private static void stubPlatformCertDownload(MockedStatic<HttpHelper> mocked) throws Exception {
+    /** stubPlatformCertDownload + 任意查单 GET stub（返回已验签 JSON）。 */
+    private static void stubGetWithQuery(MockedStatic<HttpHelper> mocked, String queryJson) throws Exception {
         var certPem = new String(
                 WxpayCombineNotifyHandlerTest.class.getResourceAsStream("/certs/platform_test_cert.pem")
                         .readAllBytes(), StandardCharsets.UTF_8);
@@ -141,8 +141,42 @@ class WxpayCombineNotifyHandlerTest {
                 return new HttpHelper.HttpResponse(200, Map.of(),
                         certJson.getBytes(StandardCharsets.UTF_8), "req", 10, 1);
             }
+            if (queryJson != null) return signedGetResponse(queryJson);
             throw new IllegalStateException("unexpected GET " + url);
         });
+    }
+
+    private static HttpHelper.HttpResponse signedGetResponse(String bodyJson) throws Exception {
+        var timestamp = String.valueOf(System.currentTimeMillis() / 1000);
+        var nonce = "resp-nonce";
+        var sig = RsaKeys.sign(timestamp + "\n" + nonce + "\n" + bodyJson + "\n", PLATFORM_KEY);
+        var headers = new java.util.LinkedHashMap<String, List<String>>();
+        headers.put("wechatpay-timestamp", List.of(timestamp));
+        headers.put("wechatpay-nonce", List.of(nonce));
+        headers.put("wechatpay-serial", List.of("SERIAL1"));
+        headers.put("wechatpay-signature", List.of(sig));
+        return new HttpHelper.HttpResponse(200, headers,
+                bodyJson.getBytes(StandardCharsets.UTF_8), "req", 10, 1);
+    }
+
+    private String queryCombineSuccess() {
+        return "{\"combine_out_trade_no\":\"" + TRADE_NO + "\","
+                + "\"sub_orders\":["
+                + "{\"out_trade_no\":\"" + Sdk.subTradeNo(TRADE_NO, 1) + "\","
+                + "\"transaction_id\":\"TX1\",\"trade_state\":\"SUCCESS\","
+                + "\"amount\":{\"total_amount\":10000}},"
+                + "{\"out_trade_no\":\"" + Sdk.subTradeNo(TRADE_NO, 2) + "\","
+                + "\"transaction_id\":\"TX2\",\"trade_state\":\"SUCCESS\","
+                + "\"amount\":{\"total_amount\":10000}},"
+                + "{\"out_trade_no\":\"" + Sdk.subTradeNo(TRADE_NO, 3) + "\","
+                + "\"transaction_id\":\"TX3\",\"trade_state\":\"SUCCESS\","
+                + "\"amount\":{\"total_amount\":10000}}],"
+                + "\"combine_payer_info\":{\"openid\":\"QOPENID1\"}}";
+    }
+
+    /** 平台证书下载 stub（client 懒加载）。 */
+    private static void stubPlatformCertDownload(MockedStatic<HttpHelper> mocked) throws Exception {
+        stubGetWithQuery(mocked, null);
     }
 
     private static SubOrderSnapshot sub(int idx, long money, long refunded) {
@@ -175,22 +209,22 @@ class WxpayCombineNotifyHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("全 SUCCESS + 金额逐单一致 + 合计==实付 → 逐子单已付 + 主单完成（buyer=渠道 openid）")
+    @DisplayName("全 SUCCESS + 金额逐单一致 + 合计==实付 → 逐子单已付 + 主单完成（apiNo/buyer 取查单回执优先）")
     void allSuccessCompletesMainOrder() throws Exception {
         var ctx = notifyCtx(combinePayPlain(
                 subJson(1, "TX1", "SUCCESS", 10000),
                 subJson(2, "TX2", "SUCCESS", 10000),
                 subJson(3, "TX3", "SUCCESS", 10000)), false);
         var cb = ctx.getCallback();
-        when(cb.getSubOrders(any())).thenReturn(subs(10000, 0));
+        // 通知逐子单校验用；queryOrder 时 getSubOrders 需区分：第 2 次返回空走单笔查询路径
+        when(cb.getSubOrders(any())).thenReturn(subs(10000, 0)).thenReturn(List.of());
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
-            stubPlatformCertDownload(mocked);
+            stubGetWithQuery(mocked, queryCombineSingleSuccess());
 
             var resp = new WxpayNotifyHandler().payNotify(ctx);
 
             assertThat(okBody(resp)).isEqualTo("{\"code\":\"SUCCESS\"}");
-            // 逐子单已付标记：subTradeNo 与报文一致 + status=1 + 各子单 transaction_id
             var captor = ArgumentCaptor.forClass(UpdateSubOrderRequest.class);
             verify(cb, org.mockito.Mockito.times(3)).updateSubOrder(captor.capture());
             var updates = captor.getAllValues();
@@ -200,15 +234,42 @@ class WxpayCombineNotifyHandlerTest {
             assertThat(updates).allMatch(u -> u.getStatus() == SubOrderSnapshot.STATUS_PAID);
             assertThat(updates).extracting(UpdateSubOrderRequest::getApiTradeNo)
                     .containsExactly("TX1", "TX2", "TX3");
-            // 主单完成：首个子单 transaction_id + buyer=combine_payer_info.openid（未配置系统公众号）
             var done = ArgumentCaptor.forClass(CompleteBizRequest.class);
             verify(cb).completeBiz(done.capture());
             var d = done.getValue();
             assertThat(d.getBizType()).isEqualTo(BizType.T_PAY);
             assertThat(d.getState()).isEqualTo(BizState.S_OK);
             assertThat(d.getBizNo()).isEqualTo(TRADE_NO);
-            assertThat(d.getApiNo()).isEqualTo("TX1");
-            assertThat(d.getBuyer()).isEqualTo("OPENID1");
+            assertThat(d.getApiNo()).isEqualTo("QTX1");
+            assertThat(d.getBuyer()).isEqualTo("QOPENID1");
+        }
+    }
+
+    private String queryCombineSingleSuccess() {
+        return "{\"out_trade_no\":\"" + TRADE_NO + "\",\"transaction_id\":\"QTX1\","
+                + "\"trade_state\":\"SUCCESS\",\"payer\":{\"openid\":\"QOPENID1\"},"
+                + "\"amount\":{\"total\":30000}}";
+    }
+
+    @Test
+    @DisplayName("合单通知查单未确认 → query_failed 不推进主单")
+    void allSuccessQueryNotConfirmed() throws Exception {
+        var ctx = notifyCtx(combinePayPlain(
+                subJson(1, "TX1", "SUCCESS", 10000),
+                subJson(2, "TX2", "SUCCESS", 10000),
+                subJson(3, "TX3", "SUCCESS", 10000)), false);
+        var cb = ctx.getCallback();
+        when(cb.getSubOrders(any())).thenReturn(subs(10000, 0)).thenReturn(List.of());
+        var queryWait = "{\"out_trade_no\":\"" + TRADE_NO + "\",\"trade_state\":\"NOTPAY\","
+                + "\"amount\":{\"total\":30000}}";
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            stubGetWithQuery(mocked, queryWait);
+
+            var resp = new WxpayNotifyHandler().payNotify(ctx);
+
+            assertThat(failBody(resp)).isEqualTo("{\"code\":\"FAIL\",\"message\":\"query_failed\"}");
+            verify(cb, never()).completeBiz(any());
         }
     }
 
@@ -321,10 +382,10 @@ class WxpayCombineNotifyHandlerTest {
                 subJson(3, "TX3", "SUCCESS", 10000)), false);
         ctx.getConfig().setOauthWxConfigured(true);
         var cb = ctx.getCallback();
-        when(cb.getSubOrders(any())).thenReturn(subs(10000, 0));
+        when(cb.getSubOrders(any())).thenReturn(subs(10000, 0)).thenReturn(List.of());
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
-            stubPlatformCertDownload(mocked);
+            stubGetWithQuery(mocked, queryCombineSingleSuccess());
 
             new WxpayNotifyHandler().payNotify(ctx);
 
@@ -334,7 +395,7 @@ class WxpayCombineNotifyHandlerTest {
             assertThat(d.getBizType()).isEqualTo(BizType.T_PAY);
             assertThat(d.getState()).isEqualTo(BizState.S_OK);
             assertThat(d.getBizNo()).isEqualTo(TRADE_NO);
-            assertThat(d.getApiNo()).isEqualTo("TX1");
+            assertThat(d.getApiNo()).isEqualTo("QTX1");
             assertThat(d.getBuyer()).isNull();
         }
     }

@@ -66,24 +66,24 @@ public class YzsfpayHandler {
                 try {
                     parsed = parse(resp);
                 } catch (Exception e) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
-                if (parsed.top().get("code").isBlank()) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                if (parsed.top().getOrDefault("code", "").isBlank()) {
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 if (!"0".equals(parsed.top().get("code"))) {
                     return Sdk.FetchResult.of(Pages.fail(rejectMessage(parsed.top())), resp);
                 }
                 var payUrl = parsed.data().getOrDefault("payData", "");
                 if (payUrl.isBlank()) {
-                    throw new ResultUnknownException("渠道下单成功但未返回支付地址", resp);
+                    return Sdk.FetchResult.of(Pages.fail("渠道下单成功但未返回支付地址"), resp);
                 }
                 return Sdk.FetchResult.of(Pages.redirect(payUrl), resp);
             } catch (IOException e) {
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             }
         });
     }
@@ -159,9 +159,8 @@ public class YzsfpayHandler {
         var order = ctx.getOrder();
         var cfg = YzsfpayConfig.from(ctx);
         var params = notifyParams(ctx);
-        if (params.isEmpty() || !YzsfpaySign.verify(params, cfg.getSecretKey())) {
-            return Notify.fail(params.isEmpty() ? "invalid_notify_params" : "sign_error");
-        }
+        if (params.isEmpty()) return Notify.fail("invalid_notify_params");
+        if (!YzsfpaySign.verify(params, cfg.getSecretKey())) return Notify.fail("sign_error");
         if (!"2".equals(params.get("state"))) return Notify.fail("status_invalid");
         if (!order.getTradeNo().equals(params.get("mchOrderNo"))) return Notify.fail("order_mismatch");
 

@@ -27,7 +27,7 @@ public class WxpayQueryHandler extends AbstractBizHandler {
     // =========================================================================
 
     /** 支付订单查单不使用 S_FAIL：未支付/不存在/关闭/渠道异常一律结果未定（S_WAIT）。 */
-    private BizResult queryOrder(InvokeContext ctx, String tradeNo) {
+    static BizResult queryOrder(InvokeContext ctx, String tradeNo) {
         if (tradeNo == null || tradeNo.isBlank())
             return Responses.wait("PARAM_ERROR", "订单号为空");
 
@@ -69,8 +69,7 @@ public class WxpayQueryHandler extends AbstractBizHandler {
      * 合单查单聚合：全 SUCCESS + 金额一致 → 逐子单已付 + 主单完成；其余（含未付/处理中/关闭/
      * 子单数或金额不符）一律结果未定（支付订单不使用 S_FAIL）。
      */
-    private BizResult queryCombine(InvokeContext ctx, String tradeNo, List<SubOrderSnapshot> subs) {
-        try {
+    private static BizResult queryCombine(InvokeContext ctx, String tradeNo, List<SubOrderSnapshot> subs) {        try {
             var cfg = WxpayConfig.from(ctx);
             // 官方契约仅有 Path 参数 combine_out_trade_no，无任何 Query 参数（多传有被 PARAM_ERROR 拒绝的风险）
             var result = cfg.client().get(
@@ -128,7 +127,7 @@ public class WxpayQueryHandler extends AbstractBizHandler {
     // =========================================================================
 
     /** 退款查单：SUCCESS → S_OK；CLOSED → S_FAIL；ABNORMAL/PROCESSING/未知/渠道异常 → S_WAIT。 */
-    private BizResult queryRefund(InvokeContext ctx, String refundNo) {
+    static BizResult queryRefund(InvokeContext ctx, String refundNo) {
         if (refundNo == null || refundNo.isBlank())
             return Responses.wait("PARAM_ERROR", "退款单号为空");
 
@@ -172,7 +171,7 @@ public class WxpayQueryHandler extends AbstractBizHandler {
     // =========================================================================
 
     /** 按商户订单号查单（服务商模式走 partner 端点） */
-    private WechatPayV3Client.WxResponse queryTransaction(
+    static WechatPayV3Client.WxResponse queryTransaction(
             InvokeContext ctx, WxpayConfig cfg, String tradeNo) throws Exception {
         var enc = PaymentUtils.urlEncode(tradeNo);
         if (cfg.isServiceProvider()) {

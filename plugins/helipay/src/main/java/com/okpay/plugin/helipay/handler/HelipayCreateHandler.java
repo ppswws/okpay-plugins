@@ -342,12 +342,18 @@ public class HelipayCreateHandler {
 
     /**
      * 预下单：渠道接口提交并校验（HTTP 层 / JSON 解析 / 验签 / 业务码 rt2_retCode），
-     * 成功返回渠道响应供调用方提取支付地址；业务失败抛 {@link FailureException}
-     * （渠道已响应且可解析、明确拒绝 → 失败页），传输层异常由 {@link HelipayApi#post} 归因结果未知。
+     * 成功返回渠道响应供调用方提取支付地址；业务失败或传输/解析/验签失败均抛
+     * {@link FailureException}（渠道未受理 → 明确失败，不可设 S_WAIT 阻塞出款）。
      */
     private HttpHelper.HttpResponse createOrder(InvokeContext ctx, Map<String, String> params, String key)
             throws Exception {
-        var resp = HelipayApi.post(ctx, HelipayApi.API_URL, params, key);
+        final HttpHelper.HttpResponse resp;
+        try {
+            resp = HelipayApi.post(ctx, HelipayApi.API_URL, params, key);
+        } catch (ResultUnknownException e) {
+            // 传输层/解析/验签失败：协议未走通，渠道未受理 → 明确失败
+            throw new FailureException(e.getMessage(), (Throwable) e);
+        }
         var respMap = PaymentUtils.parseJsonMap(resp.bodyAsString());
         if (!"0000".equals(respMap.get("rt2_retCode"))) {
             var msg = respMap.getOrDefault("rt3_retMsg", "");

@@ -82,8 +82,8 @@ class JoinpayCreateHandlerTest {
     }
 
     @Test
-    @DisplayName("渠道 HTTP 层失败（502 nginx 错误页）：结果未知，抛 ResultUnknownException（不判失败）")
-    void channelHttpFailureThrowsResultUnknown() throws Exception {
+    @DisplayName("渠道 HTTP 层失败（502 nginx 错误页）：响应无法解析 → 明确失败页（建单路径无受理歧义）")
+    void channelHttpFailureReturnsFailed() throws Exception {
         var ctx = ctx(null, null, false, cfgRaw("1"));
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
@@ -93,16 +93,15 @@ class JoinpayCreateHandlerTest {
                                     .getBytes(StandardCharsets.UTF_8),
                             "req", 10, 1));
 
-            // 渠道挂时是否已建单未知：不得构造明确失败
-            assertThatThrownBy(() -> new JoinpayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessage("接口通道服务异常，未返回预期响应！HTTP Status Code:502");
+            var outcome = new JoinpayCreateHandler().alipay(ctx);
+
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
     @Test
-    @DisplayName("渠道 200 但响应体非 JSON（CDN 拦截页）：结果未知，抛 ResultUnknownException")
-    void channelUnparseableBodyThrowsResultUnknown() throws Exception {
+    @DisplayName("渠道 200 但响应体非 JSON（CDN 拦截页）：无法解析 → 明确失败页")
+    void channelUnparseableBodyReturnsFailed() throws Exception {
         var ctx = ctx(null, null, false, cfgRaw("1"));
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
@@ -111,24 +110,24 @@ class JoinpayCreateHandlerTest {
                             "<html>cloudflare 拦截页</html>".getBytes(StandardCharsets.UTF_8),
                             "req", 10, 1));
 
-            assertThatThrownBy(() -> new JoinpayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("HTTP Status Code:200");
+            var outcome = new JoinpayCreateHandler().alipay(ctx);
+
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
     @Test
-    @DisplayName("传输层失败（超时/断连）：结果未知，抛 ResultUnknownException")
-    void transportFailureThrowsResultUnknown() throws Exception {
+    @DisplayName("传输层失败（超时/断连）：建单路径网络错误 → 明确失败页")
+    void transportFailureReturnsFailed() throws Exception {
         var ctx = ctx(null, null, false, cfgRaw("1"));
 
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
             mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
                     .thenThrow(new IOException("connect timed out"));
 
-            assertThatThrownBy(() -> new JoinpayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessage("接口通道服务异常，未返回预期响应！");
+            var outcome = new JoinpayCreateHandler().alipay(ctx);
+
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 

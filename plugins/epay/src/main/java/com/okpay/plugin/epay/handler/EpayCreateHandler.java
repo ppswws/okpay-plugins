@@ -40,9 +40,9 @@ public class EpayCreateHandler {
                 var resp = HttpHelper.post(ctx, cfg.getAppurl() + "/mapi.php", reqBody,
                         "application/x-www-form-urlencoded");
                 var respMap = parseJsonMap(resp.bodyAsString());
-                // 先解析、后分类：HTTP 状态不作为业务成败判据；无法解析/无业务码才是结果未知
+                // 先解析、后分类：HTTP 状态不作为业务成败判据；无法解析/无业务码才是创建失败
                 if (respMap.isEmpty() || respMap.get("code") == null)
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()));
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 if (!EpayRespUtil.isSuccess(respMap)) {
                     var msg = respMap.get("msg");
                     var errMsg = (msg == null || msg.isBlank())
@@ -53,8 +53,8 @@ public class EpayCreateHandler {
                 return Sdk.FetchResult.of(
                         mapper.map(resolveMethod(respMap), resolveUrl(respMap)), resp);
             } catch (IOException e) {
-                // 传输层失败（超时/连接失败）：结果未知 → S_WAIT
-                throw new ResultUnknownException(channelFailure(), e);
+                // 传输层失败（超时/连接失败）：渠道未受理 → S_FAIL
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             }
         });
     }

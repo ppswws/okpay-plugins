@@ -32,7 +32,7 @@ public class HelipayQueryHandler extends AbstractBizHandler {
     // 订单查询（AppPayQuery）
     // =========================================================================
 
-    private BizResult queryOrder(InvokeContext ctx) {
+    static BizResult queryOrder(InvokeContext ctx) {
         var cfg = HelipayConfig.from(ctx);
         var order = ctx.getOrder();
         var params = new LinkedHashMap<String, String>();
@@ -64,7 +64,7 @@ public class HelipayQueryHandler extends AbstractBizHandler {
     // 退款查询（AppPayRefundQuery）
     // =========================================================================
 
-    private BizResult queryRefund(InvokeContext ctx) {
+    static BizResult queryRefund(InvokeContext ctx) {
         var cfg = HelipayConfig.from(ctx);
         var refund = ctx.getRefund();
         var params = new LinkedHashMap<String, String>();
@@ -98,7 +98,7 @@ public class HelipayQueryHandler extends AbstractBizHandler {
     // 打款查询（TransferQuery）
     // =========================================================================
 
-    private BizResult queryTransfer(InvokeContext ctx) {
+    static BizResult queryTransfer(InvokeContext ctx) {
         var cfg = HelipayConfig.from(ctx);
         var transfer = ctx.getTransfer();
         var params = new LinkedHashMap<String, String>();

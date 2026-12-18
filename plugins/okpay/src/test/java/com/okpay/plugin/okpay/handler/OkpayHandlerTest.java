@@ -16,7 +16,6 @@ import com.okpay.plugin.model.RefundSnapshot;
 import com.okpay.plugin.model.RequestSnapshot;
 import com.okpay.plugin.okpay.util.OkpaySign;
 import com.okpay.plugin.sdk.HttpHelper;
-import com.okpay.plugin.sdk.ResultUnknownException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -28,7 +27,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -100,37 +98,35 @@ class OkpayHandlerTest {
     }
 
     @Test
-    @DisplayName("响应不可解析 → 结果未知")
-    void createUnparseableThrowsResultUnknown() throws Exception {
+    @DisplayName("响应不可解析 → 创建失败")
+    void createUnparseableFails() throws Exception {
         var ctx = ctx(mock(HostCallback.class));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
             mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
                     .thenAnswer(inv -> response(200, "<html>blocked</html>"));
 
-            assertThatThrownBy(() -> new OkpayHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("HTTP Status Code:200");
+            var outcome = new OkpayHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
     @Test
-    @DisplayName("传输失败 → 结果未知")
-    void createTransportFailureThrowsResultUnknown() throws Exception {
+    @DisplayName("传输失败 → 创建失败")
+    void createTransportFailureFails() throws Exception {
         var ctx = ctx(mock(HostCallback.class));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
         try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
             mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
                     .thenThrow(new IOException("timeout"));
 
-            assertThatThrownBy(() -> new OkpayHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessage("接口通道服务异常，未返回预期响应！");
+            var outcome = new OkpayHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
     @Test
-    @DisplayName("成功但无 payUrl → 结果未知")
+    @DisplayName("成功但无 payUrl → 创建失败")
     void createSuccessWithoutUrlIsWait() throws Exception {
         var ctx = ctx(mock(HostCallback.class));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
@@ -138,9 +134,9 @@ class OkpayHandlerTest {
             mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
                     .thenAnswer(inv -> response(200, signedResponse(new LinkedHashMap<>(), null, true)));
 
-            assertThatThrownBy(() -> new OkpayHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessage("渠道下单成功但未返回支付地址");
+            var outcome = new OkpayHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
+            assertThat(((PageOutcome.Failed) outcome).failure().message()).isEqualTo("渠道下单成功但未返回支付地址");
         }
     }
 
@@ -424,20 +420,54 @@ class OkpayHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("退款通知 status=1 → completeRefundOk")
+    @DisplayName("退款通知 status=1 + 退款查单确认成功 → completeRefundOk")
     void refundNotifySuccess() {
         var cb = mock(HostCallback.class);
         var ctx = refundNotifyCtx(cb, refundNotifyJson(1, 100, "A1", null));
 
-        var resp = new OkpayHandler().refundNotify(ctx);
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
+                    .thenAnswer(inv -> response(200, signedResponse(refundQueryData(1, "A1"), null, true)));
+            var resp = new OkpayHandler().refundNotify(ctx);
+            assertThat(resp).isInstanceOf(NotifyResponse.Ok.class);
+        }
 
-        assertThat(resp).isInstanceOf(NotifyResponse.Ok.class);
         var captor = ArgumentCaptor.forClass(CompleteBizRequest.class);
         verify(cb).completeBiz(captor.capture());
         assertThat(captor.getValue().getBizType()).isEqualTo(BizType.T_REF);
         assertThat(captor.getValue().getBizNo()).isEqualTo(REFUND_NO);
         assertThat(captor.getValue().getState()).isEqualTo(BizState.S_OK);
         assertThat(captor.getValue().getApiNo()).isEqualTo("A1");
+    }
+
+    @Test
+    @DisplayName("退款通知 status=1 但退款查单未完成 → query_failed，不推进")
+    void refundNotifyQueryUnconfirmedFails() {
+        var cb = mock(HostCallback.class);
+        var ctx = refundNotifyCtx(cb, refundNotifyJson(1, 100, "A1", null));
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
+                    .thenAnswer(inv -> response(200, signedResponse(refundQueryData(0, "A1"), null, true)));
+            var resp = new OkpayHandler().refundNotify(ctx);
+            assertThat(((NotifyResponse.Fail) resp).body()).isEqualTo("query_failed");
+        }
+        verify(cb, never()).completeBiz(any());
+    }
+
+    @Test
+    @DisplayName("退款通知 status=1 但退款查单传输失败 → query_failed，不推进")
+    void refundNotifyQueryExceptionFails() {
+        var cb = mock(HostCallback.class);
+        var ctx = refundNotifyCtx(cb, refundNotifyJson(1, 100, "A1", null));
+
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
+                    .thenThrow(new IOException("timeout"));
+            var resp = new OkpayHandler().refundNotify(ctx);
+            assertThat(((NotifyResponse.Fail) resp).body()).isEqualTo("query_failed");
+        }
+        verify(cb, never()).completeBiz(any());
     }
 
     @Test
@@ -497,9 +527,12 @@ class OkpayHandlerTest {
         var ctx = refundNotifyCtx(cb, refundNotifyJson(1, 100, "A1", null));
         doThrow(new RuntimeException("db down")).when(cb).completeBiz(any());
 
-        var resp = new OkpayHandler().refundNotify(ctx);
-
-        assertThat(((NotifyResponse.Fail) resp).body()).isEqualTo("complete_error");
+        try (MockedStatic<HttpHelper> mocked = mockStatic(HttpHelper.class)) {
+            mocked.when(() -> HttpHelper.post(any(), any(), any(), any()))
+                    .thenAnswer(inv -> response(200, signedResponse(refundQueryData(1, "A1"), null, true)));
+            var resp = new OkpayHandler().refundNotify(ctx);
+            assertThat(((NotifyResponse.Fail) resp).body()).isEqualTo("complete_error");
+        }
     }
 
     // =========================================================================

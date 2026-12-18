@@ -48,7 +48,7 @@ public class SumapayQueryHandler extends AbstractBizHandler {
         on(BizType.T_BAL, (ctx, req) -> queryBalance(ctx));
     }
 
-    private BizResult queryPay(InvokeContext ctx) {
+    static BizResult queryPay(InvokeContext ctx) {
         var order = ctx.getOrder();
         var cfg = SumapayConfig.from(ctx);
         var params = new LinkedHashMap<String, String>();
@@ -82,7 +82,7 @@ public class SumapayQueryHandler extends AbstractBizHandler {
     // 打款查询（singleTransfer_singleTransferQuery）
     // =========================================================================
 
-    private BizResult queryPayout(InvokeContext ctx) {
+    static BizResult queryPayout(InvokeContext ctx) {
         var transfer = ctx.getTransfer();
         var cfg = SumapayConfig.fromPayout(ctx);
         var params = new LinkedHashMap<String, String>();

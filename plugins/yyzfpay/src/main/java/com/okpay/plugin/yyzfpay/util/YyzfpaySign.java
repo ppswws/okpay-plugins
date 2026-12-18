@@ -1,15 +1,10 @@
 package com.okpay.plugin.yyzfpay.util;
 
-import com.okpay.plugin.sdk.ExpectedFailureException;
-import com.okpay.plugin.sdk.HttpHelper;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.json.JsonMapper;
+import com.okpay.plugin.sdk.PaymentUtils;
 
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
@@ -21,9 +16,6 @@ import java.util.TreeMap;
  */
 public final class YyzfpaySign {
 
-    private static final JsonMapper NUM_MAPPER = HttpHelper.MAPPER.rebuild()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-            .build();
 
     private YyzfpaySign() {}
 
@@ -50,33 +42,16 @@ public final class YyzfpaySign {
         return sig != null && !sig.isBlank() && sig.equalsIgnoreCase(sign(params, key));
     }
 
-    @SuppressWarnings("unchecked")
     public static Map<String, Object> parseObject(String json) {
-        if (json == null || json.isBlank()) throw new ExpectedFailureException("空 JSON");
-        try {
-            return (Map<String, Object>) NUM_MAPPER.readValue(json, Map.class);
-        } catch (Exception e) {
-            throw new ExpectedFailureException("JSON 解析失败", e);
-        }
+        return PaymentUtils.parseJsonObject(json);
     }
 
     public static Map<String, String> textMap(Map<String, Object> raw) {
-        var map = new LinkedHashMap<String, String>();
-        if (raw != null) raw.forEach((k, v) -> map.put(k, phpText(v)));
-        return map;
+        return PaymentUtils.phpTextMap(raw);
     }
 
     public static String phpText(Object value) {
-        if (value == null) return "";
-        if (value instanceof BigDecimal decimal) {
-            return decimal.stripTrailingZeros().toPlainString();
-        }
-        if (value instanceof Double || value instanceof Float) {
-            return BigDecimal.valueOf(((Number) value).doubleValue())
-                    .stripTrailingZeros().toPlainString();
-        }
-        if (value instanceof Boolean bool) return bool ? "1" : "";
-        return String.valueOf(value);
+        return PaymentUtils.phpText(value);
     }
 
     static String md5(String input) {

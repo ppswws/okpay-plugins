@@ -509,7 +509,7 @@ class HelipayCreateHandlerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("渠道 HTTP 层失败（502 nginx 错误页）：结果未知，抛 ResultUnknownException")
+    @DisplayName("渠道 HTTP 层失败（502 nginx 错误页）：响应不可解析 → PageOutcome.Failed（建单 fail-closed）")
     void channelHttpFailureThrowsResultUnknown() throws Exception {
         var ctx = ctx(UA_PC, null, false, cfgRaw("4", false, false, null));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
@@ -520,9 +520,8 @@ class HelipayCreateHandlerTest {
                             "<html><head><title>502 Bad Gateway</title></head><body></body></html>"
                                     .getBytes(StandardCharsets.UTF_8), "req", 10, 1));
 
-            assertThatThrownBy(() -> new HelipayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("HTTP Status Code:502");
+            var outcome = new HelipayCreateHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
@@ -550,7 +549,7 @@ class HelipayCreateHandlerTest {
     }
 
     @Test
-    @DisplayName("渠道 200 但响应体不是预期 JSON（CDN 拦截页）：结果未知，抛 ResultUnknownException")
+    @DisplayName("渠道 200 但响应体不是预期 JSON（CDN 拦截页）：响应不可解析 → PageOutcome.Failed（建单 fail-closed）")
     void channelUnparseableBodyThrowsResultUnknown() throws Exception {
         var ctx = ctx(UA_PC, null, false, cfgRaw("4", false, false, null));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
@@ -560,14 +559,13 @@ class HelipayCreateHandlerTest {
                     new HttpHelper.HttpResponse(200, Map.of(),
                             "<html>cloudflare 拦截页</html>".getBytes(StandardCharsets.UTF_8), "req", 10, 1));
 
-            assertThatThrownBy(() -> new HelipayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("HTTP Status Code:200");
+            var outcome = new HelipayCreateHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
     @Test
-    @DisplayName("渠道响应可解析但验签失败 → 结果未知（S_WAIT），不构造明确失败")
+    @DisplayName("渠道响应可解析但验签失败 → PageOutcome.Failed（建单 fail-closed，渠道未受理不回调）")
     void channelVerifyFailureThrowsResultUnknown() throws Exception {
         var ctx = ctx(UA_PC, null, false, cfgRaw("4", false, false, null));
         when(ctx.getCallback().lockOrderExt(any())).thenReturn(LockExtResult.builder().build());
@@ -581,9 +579,8 @@ class HelipayCreateHandlerTest {
             stubFormApi(mocked, new HttpHelper.HttpResponse(200, Map.of(),
                     HttpHelper.MAPPER.writeValueAsBytes(m), "req", 10, 1));
 
-            assertThatThrownBy(() -> new HelipayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessage("返回验签失败");
+            var outcome = new HelipayCreateHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 
@@ -597,9 +594,8 @@ class HelipayCreateHandlerTest {
             mocked.when(() -> HttpHelper.post(any(), anyString(), anyString(), anyString()))
                     .thenThrow(new java.net.http.HttpTimeoutException("timeout"));
 
-            assertThatThrownBy(() -> new HelipayCreateHandler().alipay(ctx))
-                    .isInstanceOf(ResultUnknownException.class)
-                    .hasMessageContaining("HttpTimeoutException");
+            var outcome = new HelipayCreateHandler().alipay(ctx);
+            assertThat(outcome).isInstanceOf(PageOutcome.Failed.class);
         }
     }
 

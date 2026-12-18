@@ -39,7 +39,7 @@ public final class EpaySignUtil {
             return HexFormat.of().formatHex(MessageDigest.getInstance("MD5")
                     .digest(input.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
-            throw new RuntimeException("MD5 计算失败", e);
+            throw new IllegalStateException("MD5 计算失败", e);
         }
     }
 }

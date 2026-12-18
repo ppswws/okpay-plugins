@@ -39,7 +39,7 @@ import java.util.concurrent.ThreadLocalRandom;
  * 不调用未启用的 precreate 产品。</p>
  *
  * <p>结果映射：渠道有响应且可解析但拿不到预期支付数据 → 明确拒绝；配置/OAuth/网络/超时/
- * 响应不可解析 → 预期失败（宿主按 S_WAIT 处理），见 {@link #call}。</p>
+ * 响应不可解析 → 明确失败（create 路径渠道未受理），见 {@link #call}。</p>
  */
 public class AlipayCreateHandler {
 
@@ -342,7 +342,7 @@ public class AlipayCreateHandler {
      *   <li>渠道有响应且可解析、业务成功 → 返回响应（由调用方映射支付页；缺预期支付数据由调用方
      *       返回 {@code Pages.fail}，请求轨迹随 lockOrderExt 正常落库）</li>
      *   <li>渠道有响应且可解析、业务拒绝 → {@link FailureException}（建单明确拒绝）</li>
-     *   <li>超时/网络不可达、响应不可解析、同步验签失败 → {@link ResultUnknownException}（宿主 S_WAIT）；
+     *   <li>超时/网络不可达、响应不可解析、同步验签失败 → {@link FailureException}（create 路径渠道未受理，明确失败）；
      *       HTTP 状态不预先过滤，可解析的 4xx/5xx 业务报文同样按业务码分类</li>
      * </ul>
      */
@@ -353,16 +353,16 @@ public class AlipayCreateHandler {
         try {
             resp = cfg.client().execute(ctx, method, biz, extras);
         } catch (ResultUnknownException e) {
-            // 传输层失败（超时/连接失败）或响应不可解析：渠道不可用，结果未知
+            // 传输层失败（超时/连接失败）或响应不可解析：渠道未受理 → 明确失败
             log.debug("支付宝下单渠道不可用, method={}, error={}", method, PluginLog.summary(e));
-            throw e;
+            throw new FailureException(e.getMessage(), (Throwable) e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new ResultUnknownException("支付宝下单被中断", e);
+            throw new FailureException("支付宝下单被中断", e);
         } catch (IOException e) {
-            // 响应体不可解析 / 响应验签失败（客户端 fail-closed）
+            // 响应体不可解析 / 响应验签失败：渠道未受理 → 明确失败
             log.debug("支付宝下单响应不可用, method={}, error={}", method, PluginLog.summary(e));
-            throw new ResultUnknownException("支付宝下单响应不可用: " + e.getMessage(), e);
+            throw new FailureException("支付宝下单响应不可用: " + e.getMessage(), e);
         }
         if (!resp.ok()) throw new FailureException(alipayErrMsg(resp));
         return resp;

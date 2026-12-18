@@ -2,6 +2,7 @@ package com.okpay.plugin.joinpay.handler;
 
 import static com.okpay.plugin.sdk.PaymentUtils.toCents;
 
+import com.okpay.plugin.enums.BizState;
 import com.okpay.plugin.model.*;
 import com.okpay.plugin.sdk.*;
 import com.okpay.plugin.joinpay.util.*;
@@ -16,6 +17,11 @@ import java.util.*;
  * <p>成功语义严格按官方文档：支付通知 r6_Status=100 才是支付成功；退款通知 ra_Status=100/101/其他；
  * 打款通知 status=205 成功、204/208/214 失败、其余处理中。验签字段表与文档签名顺序一致，
  * hmac 单独取值不参与拼接。</p>
+ *
+ * <p>防伪造回调入账：验签/单号/金额校验通过后，凡终态推进（支付成功/退款成功失败/打款成功失败）
+ * 必须先经官方查单接口确认同一终态（{@link JoinpayQueryHandler} 共享查询）；
+ * 查单异常/未确认终态 → 应答 query_failed 不推进，交渠道重发或查询轮询收敛。
+ * 处理中（S_WAIT）簿记推进不查单。</p>
  */
 public class JoinpayNotifyHandler {
 
@@ -55,10 +61,15 @@ public class JoinpayNotifyHandler {
         if (order.getReal() != toCents(params.getOrDefault("r3_Amount", "0")))
             return Notify.fail("amount_mismatch");
         try {
+            // 查单确认（防伪造回调）：官方查询未确认支付成功 → 不推进，交渠道重发
+            var confirmed = JoinpayQueryHandler.queryOrder(ctx);
+            if (confirmed.getState() != BizState.S_OK)
+                return Notify.fail("query_failed");
             Sdk.completeOrderOk(ctx, order.getTradeNo(),
-                    params.get("r7_TrxNo"), params.get("rd_OpenId"));
+                    firstNonBlank(confirmed.getApiNo(), params.get("r7_TrxNo")),
+                    firstNonBlank(confirmed.getBuyer(), params.get("rd_OpenId")));
         } catch (Exception e) {
-            log.error("支付通知推进订单失败, tradeNo={}", order.getTradeNo(), e);
+            log.debug("支付通知推进订单失败, tradeNo={}, exception={}", order.getTradeNo(), PluginLog.summary(e));
             return Notify.fail("fail");
         }
         return Notify.ok("success");
@@ -81,15 +92,27 @@ public class JoinpayNotifyHandler {
             return Notify.fail("amount_mismatch");
         try {
             switch (status) {
-                case "100" -> Sdk.completeRefundOk(ctx, refund.getRefundNo(), params.get("r5_RefundTrxNo"), params.get("rc_CodeMsg"));
-                case "101" -> Sdk.completeRefundFail(ctx, refund.getRefundNo(), status, params.get("rc_CodeMsg"));
+                case "100" -> {
+                    // 查单确认退款成功终态（防伪造回调）；未确认 → query_failed 不推进
+                    var confirmed = JoinpayQueryHandler.queryRefund(ctx);
+                    if (confirmed.getState() != BizState.S_OK) return Notify.fail("query_failed");
+                    Sdk.completeRefundOk(ctx, refund.getRefundNo(),
+                            firstNonBlank(confirmed.getApiNo(), params.get("r5_RefundTrxNo")),
+                            params.get("rc_CodeMsg"));
+                }
+                case "101" -> {
+                    var confirmed = JoinpayQueryHandler.queryRefund(ctx);
+                    if (confirmed.getState() != BizState.S_FAIL) return Notify.fail("query_failed");
+                    Sdk.completeRefundFail(ctx, refund.getRefundNo(), status, params.get("rc_CodeMsg"));
+                }
                 default -> Sdk.completeRefundWait(ctx, refund.getRefundNo(), params.get("r5_RefundTrxNo"), status, params.get("rc_CodeMsg"));
             }
         } catch (Exception e) {
-            log.error("退款通知推进退款失败, refundNo={}", refund.getRefundNo(), e);
+            log.debug("退款通知推进退款失败, refundNo={}, exception={}", refund.getRefundNo(), PluginLog.summary(e));
             return Notify.fail("fail");
         }
-        return "100".equals(status) ? Notify.ok("success") : Notify.fail("status=" + status);
+        // 终态通知（成功/失败）均已完成状态机推进，一律回 success 阻止渠道重推
+        return Notify.ok("success");
     }
 
     // =========================================================================
@@ -107,23 +130,40 @@ public class JoinpayNotifyHandler {
             return Notify.fail("transfer_mismatch");
         try {
             switch (status) {
-                case "205" -> Sdk.completeTransferOk(ctx, transfer.getTradeNo(),
-                        params.get("platformSerialNo"), params.get("errorCodeDesc"));
-                case "204","208","214" -> Sdk.completeTransferFail(ctx, transfer.getTradeNo(),
-                        params.get("errorCode"), params.get("errorCodeDesc"));
+                case "205" -> {
+                    // 查单确认打款成功终态（防伪造回调）；未确认 → query_failed 不推进
+                    var confirmed = JoinpayQueryHandler.queryTransfer(ctx);
+                    if (confirmed.getState() != BizState.S_OK) return Notify.fail("query_failed");
+                    Sdk.completeTransferOk(ctx, transfer.getTradeNo(),
+                            firstNonBlank(confirmed.getApiNo(), params.get("platformSerialNo")),
+                            params.get("errorCodeDesc"));
+                }
+                case "204","208","214" -> {
+                    var confirmed = JoinpayQueryHandler.queryTransfer(ctx);
+                    if (confirmed.getState() != BizState.S_FAIL) return Notify.fail("query_failed");
+                    Sdk.completeTransferFail(ctx, transfer.getTradeNo(),
+                            params.get("errorCode"), params.get("errorCodeDesc"));
+                }
                 default -> Sdk.completeTransferWait(ctx, transfer.getTradeNo(),
                         params.get("platformSerialNo"), params.get("errorCode"), params.get("errorCodeDesc"));
             }
         } catch (Exception e) {
-            log.error("打款通知推进打款失败, tradeNo={}", transfer.getTradeNo(), e);
+            log.debug("打款通知推进打款失败, tradeNo={}, exception={}", transfer.getTradeNo(), PluginLog.summary(e));
             return Notify.fail("fail");
         }
-        return "205".equals(status) ? Notify.ok("success") : Notify.fail("status=" + status);
+        // 终态通知（成功/失败）均已完成状态机推进，一律回 success 阻止渠道重推
+        return Notify.ok("success");
     }
 
     // =========================================================================
     // 内部
     // =========================================================================
+
+    /** 返回第一个非 null 且非空白的值；全空则返回空字符串。 */
+    private static String firstNonBlank(String... values) {
+        for (var v : values) if (v != null && !v.isBlank()) return v;
+        return "";
+    }
 
     /**
      * 通知参数解析：JSON body 优先（数值保真，验签按原文拼接），失败/为空回退 query 表单

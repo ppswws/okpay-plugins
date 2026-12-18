@@ -71,21 +71,21 @@ public class BbasfpayHandler {
                 var body = parseJsonMap(resp.bodyAsString());
                 var status = body.get("status");
                 if (status == null) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 if (!"1".equals(status)) {
                     return Sdk.FetchResult.of(Pages.fail(rejectMessage(body)), resp);
                 }
                 var payUrl = firstNonBlank(body.get("h5_url"), body.get("pay_url"));
                 if (payUrl.isBlank()) {
-                    throw new ResultUnknownException("渠道下单成功但未返回支付地址", resp);
+                    return Sdk.FetchResult.of(Pages.fail("渠道下单成功但未返回支付地址"), resp);
                 }
                 return Sdk.FetchResult.of(Pages.redirect(payUrl), resp);
             } catch (IOException e) {
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             }
         });
     }
@@ -151,9 +151,8 @@ public class BbasfpayHandler {
         var order = ctx.getOrder();
         var cfg = BbasfpayConfig.from(ctx);
         var params = notifyParams(ctx);
-        if (params.isEmpty() || !BbasfpaySign.verify(params, cfg.getSecretKey())) {
-            return Notify.fail(params.isEmpty() ? "invalid_notify_params" : "sign_error");
-        }
+        if (params.isEmpty()) return Notify.fail("invalid_notify_params");
+        if (!BbasfpaySign.verify(params, cfg.getSecretKey())) return Notify.fail("sign_error");
         if (!"00".equals(params.get("returncode"))) return Notify.fail("FAIL");
         if (!order.getTradeNo().equals(params.get("orderid"))) return Notify.fail("order_mismatch");
 

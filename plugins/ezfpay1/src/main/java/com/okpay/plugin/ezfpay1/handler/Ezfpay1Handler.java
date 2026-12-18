@@ -63,11 +63,11 @@ public class Ezfpay1Handler {
                 try {
                     root = Ezfpay1Sign.parseObject(resp.bodyAsString());
                 } catch (Exception e) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 var status = Ezfpay1Sign.phpText(root.get("status"));
                 if (status.isBlank()) {
-                    throw new ResultUnknownException(channelFailure(resp.statusCode()), resp);
+                    return Sdk.FetchResult.of(Pages.fail(channelFailure(resp.statusCode())), resp);
                 }
                 if (!"0".equals(status)) {
                     var msg = Ezfpay1Sign.phpText(root.get("errMsg"));
@@ -75,14 +75,14 @@ public class Ezfpay1Handler {
                 }
                 var payUrl = Ezfpay1Sign.phpText(asMap(root.get("result")).get("payUrl"));
                 if (payUrl.isBlank()) {
-                    throw new ResultUnknownException("渠道下单成功但未返回支付地址", resp);
+                    return Sdk.FetchResult.of(Pages.fail("渠道下单成功但未返回支付地址"), resp);
                 }
                 return Sdk.FetchResult.of(Pages.redirect(payUrl), resp);
             } catch (IOException e) {
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new ResultUnknownException(channelFailure(), e);
+                return Sdk.FetchResult.of(Pages.fail(channelFailure()), Sdk.RequestStats.builder().build());
             }
         });
     }
@@ -148,9 +148,8 @@ public class Ezfpay1Handler {
         var order = ctx.getOrder();
         var cfg = Ezfpay1Config.from(ctx);
         var params = notifyParams(ctx);
-        if (params.isEmpty() || !Ezfpay1Sign.verify(params, cfg.getSecretKey())) {
-            return Notify.fail(params.isEmpty() ? "invalid_notify_params" : "sign_error");
-        }
+        if (params.isEmpty()) return Notify.fail("invalid_notify_params");
+        if (!Ezfpay1Sign.verify(params, cfg.getSecretKey())) return Notify.fail("sign_error");
         if (!"1".equals(params.get("status"))) return Notify.fail("status_invalid");
         if (!order.getTradeNo().equals(params.get("merOrderTid"))) return Notify.fail("order_mismatch");
 

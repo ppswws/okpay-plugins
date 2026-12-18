@@ -64,7 +64,7 @@ public class AlipaySubmitHandler extends AbstractBizHandler {
                         refund.getRefundNo(), resp.text("fund_change"));
                 return Responses.waitMsg("退款受理，待查询确认", resp);
             }
-            // 业务拒绝/SYSTEM_ERROR/响应不可解析：文档无明确退款失败状态，结果未定交查单
+            // 文档未给出明确退款失败状态码：SYSTEM_ERROR 与业务拒绝均不判失败，交查单/通知收敛
             return Responses.wait(refundErrCode(resp), resp.subMsg(), resp);
         } catch (Exception e) {
             log.debug("支付宝退款提交状态未知, refundNo={}, exception={}", refund.getRefundNo(), e.getClass().getSimpleName());
@@ -113,6 +113,7 @@ public class AlipaySubmitHandler extends AbstractBizHandler {
             }
             log.debug("合单退款子单被拒, refundNo={}, sub={}, subCode={}",
                     refund.getRefundNo(), sub.getSubTradeNo(), resp.subCode());
+            // 文档未给出明确退款失败状态码：系统错误与业务拒绝均不判失败，交查单/通知收敛
             return Responses.wait(refundErrCode(resp), resp.subMsg(), resp);
         } catch (Exception e) {
             log.debug("合单退款子单状态未知, refundNo={}, sub={}, exception={}",
